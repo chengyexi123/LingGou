@@ -86,9 +86,17 @@ import com.linggou.app.core.network.ProjectDetailDto
 import com.linggou.app.core.network.ProjectSummaryDto
 import com.linggou.app.core.network.ProjectTaskDto
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val WorkspacePlatformOptions = listOf(
+    "ANDROID" to "Android",
+    "WEB" to "Web",
+    "JAVA" to "Java",
+    "DESKTOP" to "桌面",
+)
 
 @Composable
 fun ProjectWorkspaceScreen(
@@ -130,6 +138,11 @@ fun ProjectWorkspaceScreen(
     var workspaceOrigin by remember { mutableStateOf<PlanOrigin?>(null) }
     var workspacePlanLoading by remember { mutableStateOf(false) }
     var workspacePlanError by remember { mutableStateOf<String?>(null) }
+    var agentPlanning by remember { mutableStateOf(false) }
+    var agentOptimizing by remember { mutableStateOf(false) }
+    var agentSyncing by remember { mutableStateOf(false) }
+    var agentPreview by remember { mutableStateOf<AgentWorkPreview?>(null) }
+    var agentPlanToken by remember { mutableIntStateOf(0) }
     var visualDesignLoadedProjectId by remember { mutableStateOf<Int?>(null) }
     var visualDesignNotes by remember { mutableStateOf<PlanNotes?>(null) }
     var visualDesignOrigin by remember { mutableStateOf<PlanOrigin?>(null) }
@@ -154,6 +167,11 @@ fun ProjectWorkspaceScreen(
         if (currentId != null && planningInterviewProjectId != null && currentId != planningInterviewProjectId) {
             planningInterviewProjectId = null
         }
+        agentPlanToken++
+        agentPreview = null
+        agentPlanning = false
+        agentOptimizing = false
+        agentSyncing = false
     }
 
     LaunchedEffect(session.offlineMode, session.baseUrl, session.userId) {
@@ -162,6 +180,11 @@ fun ProjectWorkspaceScreen(
         visualDesignNotes = null
         visualDesignOrigin = null
         designSkillProjectId = null
+        agentPlanToken++
+        agentPreview = null
+        agentPlanning = false
+        agentOptimizing = false
+        agentSyncing = false
     }
 
     LaunchedEffect(visualDesignProjectId, activeDetail?.id, session.offlineMode, session.baseUrl, session.userId) {
@@ -247,6 +270,212 @@ fun ProjectWorkspaceScreen(
         projects = projects.map { if (it.id == project.id) project.toSummary() else it }
     }
 
+    fun requestAgentPlan(project: ProjectDetailDto) {
+        if (agentPlanning || agentOptimizing || agentSyncing) return
+        val notes = workspaceNotes
+        if (workspacePlanProjectId != project.id || notes == null || workspacePlanLoading) {
+            onShowMessage(
+                workspacePlanError?.takeIf { workspacePlanProjectId == project.id }
+                    ?: "规划草稿尚未就绪，请稍后重试",
+            )
+            return
+        }
+        val origin = workspaceOrigin.takeIf { workspacePlanProjectId == project.id }
+        val projectId = project.id
+        val projectSnapshot = agentProjectSnapshot(project)
+        val requirementSnapshot = agentRequirementSnapshot(project, origin, notes)
+        val requestId = ++agentPlanToken
+        agentPlanning = true
+        scope.launch {
+            try {
+                val plan = withContext(Dispatchers.Default) {
+                    planAgentWork(project, origin, notes)
+                }
+                ensureActive()
+                if (activeDetail?.id != projectId || requestId != agentPlanToken) return@launch
+                val currentProject = activeDetail
+                val currentOrigin = workspaceOrigin.takeIf { workspacePlanProjectId == projectId }
+                val currentNotes = workspaceNotes.takeIf { workspacePlanProjectId == projectId }
+                if (currentProject == null ||
+                    agentProjectSnapshot(currentProject) != projectSnapshot ||
+                    agentRequirementSnapshot(currentProject, currentOrigin, currentNotes) != requirementSnapshot
+                ) {
+                    agentPlanning = false
+                    onShowMessage("项目或需求已变化，请重新生成分工")
+                    return@launch
+                }
+                agentPlanning = false
+                val existingTasks = agentTasksOf(currentProject)
+                val canOptimizeCurrent = session.isAiConfigured && existingTasks.isNotEmpty() &&
+                    hasProductFeatures(currentProject, currentOrigin, currentNotes)
+                if (plan.unchanged && !canOptimizeCurrent) {
+                    onShowMessage("分工无变化，无需更新")
+                } else {
+                    agentPreview = AgentWorkPreview(
+                        projectId = projectId,
+                        plan = plan,
+                        baseTasks = existingTasks,
+                        projectSnapshot = projectSnapshot,
+                        requirementSnapshot = requirementSnapshot,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeDetail?.id == projectId && requestId == agentPlanToken) {
+                    agentPlanning = false
+                    onShowMessage(e.message ?: "生成分工失败")
+                }
+            }
+        }
+    }
+
+    fun optimizeAgentPlan() {
+        val preview = agentPreview ?: return
+        val project = activeDetail ?: return
+        if (preview.projectId != project.id) return
+        if (agentOptimizing || agentSyncing || agentPlanning) return
+        val notes = workspaceNotes
+        if (workspacePlanProjectId != project.id || notes == null) {
+            onShowMessage("规划草稿尚未就绪，无法 AI 优化")
+            return
+        }
+        if (!session.isAiConfigured) {
+            onShowMessage("尚未配置可用的 AI 模型")
+            return
+        }
+        val origin = workspaceOrigin.takeIf { workspacePlanProjectId == project.id }
+        if (agentProjectSnapshot(project) != preview.projectSnapshot ||
+            agentRequirementSnapshot(project, origin, notes) != preview.requirementSnapshot
+        ) {
+            agentPreview = null
+            onShowMessage("项目或需求已变化，请重新生成分工")
+            return
+        }
+        val projectId = project.id
+        val requestId = ++agentPlanToken
+        agentOptimizing = true
+        scope.launch {
+            try {
+                val prompt = withContext(Dispatchers.Default) {
+                    agentOptimizationPrompt(project, origin, notes)
+                }
+                val aiJson = repo.optimizeAgentWork(prompt).getOrThrow()
+                ensureActive()
+                if (activeDetail?.id != projectId || requestId != agentPlanToken) return@launch
+                val currentProject = activeDetail
+                val currentOrigin = workspaceOrigin.takeIf { workspacePlanProjectId == projectId }
+                val currentNotes = workspaceNotes.takeIf { workspacePlanProjectId == projectId }
+                if (currentProject == null || currentNotes == null ||
+                    agentProjectSnapshot(currentProject) != preview.projectSnapshot ||
+                    agentRequirementSnapshot(currentProject, currentOrigin, currentNotes) != preview.requirementSnapshot
+                ) {
+                    agentOptimizing = false
+                    agentPreview = null
+                    onShowMessage("项目或需求已变化，请重新生成分工")
+                    return@launch
+                }
+                val next = withContext(Dispatchers.Default) {
+                    planAgentWork(currentProject, currentOrigin, currentNotes, optimization = aiJson)
+                }
+                ensureActive()
+                if (activeDetail?.id != projectId || requestId != agentPlanToken) return@launch
+                val latestProject = activeDetail
+                val latestOrigin = workspaceOrigin.takeIf { workspacePlanProjectId == projectId }
+                val latestNotes = workspaceNotes.takeIf { workspacePlanProjectId == projectId }
+                if (latestProject == null || latestNotes == null ||
+                    agentProjectSnapshot(latestProject) != preview.projectSnapshot ||
+                    agentRequirementSnapshot(latestProject, latestOrigin, latestNotes) != preview.requirementSnapshot
+                ) {
+                    agentOptimizing = false
+                    agentPreview = null
+                    onShowMessage("项目或需求已变化，请重新生成分工")
+                    return@launch
+                }
+                agentOptimizing = false
+                if (next.source == "ai" && !next.unchanged) {
+                    agentPreview = preview.copy(plan = next)
+                    onShowMessage("已更新 AI 优化候选，请确认后同步")
+                } else {
+                    onShowMessage(
+                        if (next.source == "ai") {
+                            "AI 优化未提出新的调整，已保留当前候选"
+                        } else {
+                            "AI 优化结果未通过校验，已保留当前候选"
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeDetail?.id == projectId && requestId == agentPlanToken) {
+                    agentOptimizing = false
+                    val detailMessage = e.message?.takeIf { it.isNotBlank() }
+                    onShowMessage(
+                        if (detailMessage != null) {
+                            "AI 优化失败：$detailMessage，已保留当前候选"
+                        } else {
+                            "AI 优化失败，已保留当前候选"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmAgentSync() {
+        val preview = agentPreview ?: return
+        val project = activeDetail ?: return
+        if (preview.projectId != project.id) {
+            agentPreview = null
+            return
+        }
+        if (agentSyncing || agentOptimizing || agentPlanning) return
+        if (preview.plan.unchanged) return
+        val origin = workspaceOrigin.takeIf { workspacePlanProjectId == project.id }
+        val notes = workspaceNotes.takeIf { workspacePlanProjectId == project.id }
+        if (agentProjectSnapshot(project) != preview.projectSnapshot ||
+            agentRequirementSnapshot(project, origin, notes) != preview.requirementSnapshot
+        ) {
+            agentPreview = null
+            onShowMessage("项目或需求已变化，请重新生成分工")
+            return
+        }
+        val projectId = project.id
+        val requestId = ++agentPlanToken
+        agentSyncing = true
+        scope.launch {
+            try {
+                val updated = repo.syncAgentWork(project, preview.plan.tasks).getOrThrow()
+                ensureActive()
+                if (activeDetail?.id != projectId || requestId != agentPlanToken) return@launch
+                val currentProject = activeDetail
+                val currentOrigin = workspaceOrigin.takeIf { workspacePlanProjectId == projectId }
+                val currentNotes = workspaceNotes.takeIf { workspacePlanProjectId == projectId }
+                if (currentProject == null ||
+                    agentProjectSnapshot(currentProject) != preview.projectSnapshot ||
+                    agentRequirementSnapshot(currentProject, currentOrigin, currentNotes) != preview.requirementSnapshot
+                ) {
+                    agentSyncing = false
+                    agentPreview = null
+                    onShowMessage("项目或需求已变化，请重新生成分工")
+                    return@launch
+                }
+                applyUpdate(updated)
+                agentSyncing = false
+                agentPreview = null
+                onShowMessage("已同步 ${preview.plan.tasks.size} 项任务分工")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeDetail?.id == projectId && requestId == agentPlanToken) {
+                    agentSyncing = false
+                    onShowMessage(e.message ?: "同步分工失败")
+                }
+            }
+        }
+    }
+
     LaunchedEffect(session.isLoggedIn, session.offlineMode, session.activeProjectId, session.baseUrl, session.userId) {
         projects = emptyList()
         activeDetail = null
@@ -330,7 +559,8 @@ fun ProjectWorkspaceScreen(
                             text = if (detail == null) {
                                 "暂无活跃项目"
                             } else if (isSoloAgents) {
-                                "已配置 ${detail.agentRoles.size} 个 AI 角色"
+                                val agentTaskCount = agentTasksOf(detail).size
+                                if (agentTaskCount > 0) "单人 + AI · 已分工 $agentTaskCount 项" else "单人 + AI"
                             } else {
                                 "小组协作 · ${detail.members.size} 人"
                             },
@@ -726,8 +956,35 @@ fun ProjectWorkspaceScreen(
             }
 
             // Card 2: Tasks & Multi-Agent / Human Team Orchestration
-            item {
-                PorcelainCard(
+            if (isSoloAgents) {
+                item(key = "agent_work_${detail.id}") {
+                    val matchedNotes = workspaceNotes.takeIf { workspacePlanProjectId == detail.id }
+                    val matchedOrigin = workspaceOrigin.takeIf { workspacePlanProjectId == detail.id }
+                    AgentWorkCard(
+                        project = detail,
+                        notes = matchedNotes,
+                        origin = matchedOrigin,
+                        planning = agentPlanning,
+                        onPlan = { requestAgentPlan(detail) },
+                        onFillFeatures = { featureEditorProjectId = detail.id },
+                        onToggleDone = { task ->
+                            scope.launch {
+                                repo.patchTask(
+                                    detail.id,
+                                    task.id,
+                                    PatchTaskRequest(isDone = !task.isDone),
+                                ).onSuccess { applyUpdate(it) }
+                                    .onFailure { onShowMessage(it.message ?: "更新任务失败") }
+                            }
+                        },
+                        onInspect = { inspectedTask = it },
+                        onAddTask = { showAddTaskDialog = true },
+                        onBlockedMessage = { onShowMessage(it) },
+                    )
+                }
+            } else {
+                item {
+                    PorcelainCard(
                     cornerRadius = 26.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -740,7 +997,7 @@ fun ProjectWorkspaceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (isSoloAgents) "AI 任务分工" else "任务分工",
+                                text = "任务分工",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -787,7 +1044,7 @@ fun ProjectWorkspaceScreen(
 
                         Spacer(Modifier.height(10.dp))
 
-                        // Role chips (Agents in SOLO_AGENTS mode, Members in HUMAN_TEAM mode)
+                        // Role chips (Members in HUMAN_TEAM mode)
                         val memberOptions = remember(detail.members) {
                             val names = detail.members.map { it.nickname }
                             if (names.size <= 1) names + "待认领" else names
@@ -801,7 +1058,7 @@ fun ProjectWorkspaceScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val chips = if (isSoloAgents) detail.agentRoles else memberOptions
+                            val chips = memberOptions
                             chips.forEach { chip ->
                                 Box(
                                     modifier = Modifier
@@ -823,21 +1080,15 @@ fun ProjectWorkspaceScreen(
 
                         if (visibleTasks.isEmpty()) {
                             Text(
-                                text = if (isSoloAgents) {
-                                    "暂无 Agent 分工任务，点击右上角「生成任务」或下方「+ 添加任务」。"
-                                } else {
-                                    "暂无小组分工任务，点击右上角「生成任务」或下方「+ 添加任务」。"
-                                },
+                                text = "暂无小组分工任务，点击右上角「生成任务」或下方「+ 添加任务」。",
                                 fontSize = 12.sp,
                                 color = LingGouColors.WarmTaupe,
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                visibleTasks.forEachIndexed { idx, task ->
+                                visibleTasks.forEach { task ->
                                     TaskRowItem(
                                         task = task,
-                                        isSoloAgents = isSoloAgents,
-                                        highlight = idx == 0 || task.assigneeLabel == "UI Agent",
                                         onToggleDone = {
                                             scope.launch {
                                                 repo.patchTask(
@@ -872,6 +1123,7 @@ fun ProjectWorkspaceScreen(
                         }
                     }
                 }
+                }
             }
 
             item {
@@ -899,7 +1151,13 @@ fun ProjectWorkspaceScreen(
                                         showExport = false
                                         scope.launch {
                                             repo.exportProject(detail.id, type)
-                                                .onSuccess { exportPreview = it }
+                                                .onSuccess { res ->
+                                                    exportPreview = if (type == "agents_md") {
+                                                        res.copy(content = filterNonModeTasksInAgentsMd(res.content, detail))
+                                                    } else {
+                                                        res
+                                                    }
+                                                }
                                                 .onFailure { onShowMessage(it.message ?: "导出失败") }
                                         }
                                     }) { Text(label) }
@@ -1054,6 +1312,32 @@ fun ProjectWorkspaceScreen(
         }
     }
 
+    val activeAgentPreview = agentPreview?.takeIf { it.projectId == activeDetail?.id }
+    if (activeAgentPreview != null) {
+        AgentWorkPreviewSheet(
+            preview = activeAgentPreview,
+            session = session,
+            optimizing = agentOptimizing,
+            syncing = agentSyncing,
+            onDismissRequest = {
+                if (!agentSyncing) {
+                    agentPlanToken++
+                    agentOptimizing = false
+                    agentPreview = null
+                }
+            },
+            onCancel = {
+                if (!agentSyncing) {
+                    agentPlanToken++
+                    agentOptimizing = false
+                    agentPreview = null
+                }
+            },
+            onConfirm = { confirmAgentSync() },
+            onAiOptimize = { optimizeAgentPlan() },
+        )
+    }
+
     // Create Project Dialog
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
@@ -1073,17 +1357,20 @@ fun ProjectWorkspaceScreen(
                         placeholder = { Text("如：实验室设备借用系统") },
                         singleLine = true,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("ANDROID", "WEB", "JAVA").forEach { p ->
-                            val sel = platform == p
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WorkspacePlatformOptions.forEach { (code, label) ->
+                            val sel = platform == code
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(if (sel) LingGouColors.ActivePillFill else LingGouColors.AlmondTile)
-                                    .clickable(enabled = !creatingProject) { platform = p }
+                                    .clickable(enabled = !creatingProject) { platform = code }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Text(p, fontSize = 12.sp, color = if (sel) Color.White else LingGouColors.WarmTaupe)
+                                Text(label, fontSize = 12.sp, color = if (sel) Color.White else LingGouColors.WarmTaupe)
                             }
                         }
                     }
@@ -1184,13 +1471,13 @@ fun ProjectWorkspaceScreen(
     if (showAddTaskDialog && detail != null) {
         var taskTitle by remember { mutableStateOf("") }
         val options = if (isSoloAgents) {
-            detail.agentRoles
+            agentRoleOptions(detail)
         } else {
             val names = detail.members.map { it.nickname }
             if (names.size <= 1) names + "待认领" else names
         }
         var selectedAssignee by remember(detail.id, detail.collabMode) {
-            mutableStateOf(options.firstOrNull() ?: if (isSoloAgents) "Worker-A" else "待认领")
+            mutableStateOf(options.firstOrNull() ?: if (isSoloAgents) "主 Agent" else "待认领")
         }
         AlertDialog(
             onDismissRequest = { showAddTaskDialog = false },
@@ -1258,95 +1545,120 @@ fun ProjectWorkspaceScreen(
 
     // Inspect & Reassign Task Dialog
     inspectedTask?.let { t ->
-        val assignOptions = if (detail == null) {
-            emptyList()
-        } else if (isSoloAgents) {
-            detail.agentRoles
-        } else {
-            val names = detail.members.map { it.nickname }
-            if (names.size <= 1) names + "待认领" else names
-        }
-        AlertDialog(
-            onDismissRequest = { inspectedTask = null },
-            title = { Text(t.title, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (isSoloAgents) "负责角色：${t.assigneeLabel}" else "负责组员：${t.assigneeLabel}",
-                        fontSize = 13.sp,
-                        color = LingGouColors.SunsetApricot,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (detail != null && assignOptions.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            assignOptions.forEach { opt ->
-                                val selected = opt == t.assigneeLabel
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) LingGouColors.ActivePillFill else LingGouColors.AlmondTile)
-                                        .clickable {
-                                            if (!selected) {
-                                                scope.launch {
-                                                    repo.patchTask(
-                                                        detail.id,
-                                                        t.id,
-                                                        PatchTaskRequest(
-                                                            assigneeType = if (isSoloAgents) "AGENT" else "HUMAN",
-                                                            assigneeLabel = opt,
-                                                        ),
-                                                    ).onSuccess { updated ->
-                                                        applyUpdate(updated)
-                                                        inspectedTask = updated.tasks.firstOrNull { it.id == t.id }
-                                                        onShowMessage("已重新指派给 $opt")
-                                                    }.onFailure {
-                                                        onShowMessage(it.message ?: "改派失败")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = opt,
-                                        fontSize = 11.sp,
-                                        color = if (selected) Color.White else LingGouColors.WarmTaupe,
-                                    )
+        if (isSoloAgents) {
+            if (detail != null) {
+                val project = detail
+                val orderedAgentTasks = agentTasksOf(project)
+                val numberMap = agentTaskNumbers(orderedAgentTasks)
+                val index = orderedAgentTasks.indexOfFirst { it.id == t.id }
+                val number = numberMap[t.id] ?: if (index >= 0) taskNumber(index) else "T--"
+                AgentTaskDetailDialog(
+                    task = t,
+                    number = number,
+                    orderedTasks = orderedAgentTasks,
+                    roleOptions = agentRoleOptions(project),
+                    onReassign = { role ->
+                        if (role != t.assigneeLabel) {
+                            scope.launch {
+                                repo.patchTask(
+                                    project.id,
+                                    t.id,
+                                    PatchTaskRequest(
+                                        assigneeType = "AGENT",
+                                        assigneeLabel = role,
+                                    ),
+                                ).onSuccess { updated ->
+                                    applyUpdate(updated)
+                                    inspectedTask = updated.tasks.firstOrNull { it.id == t.id }
+                                    onShowMessage("已调整负责人为 $role")
+                                }.onFailure {
+                                    onShowMessage(it.message ?: "改派失败")
                                 }
                             }
                         }
-                    }
-                    Text(
-                        text = if (isSoloAgents) {
-                            t.agentBrief ?: "该任务暂无指令。"
-                        } else {
-                            t.agentBrief ?: "点击上方成员标签可随时调整该任务负责人，也可点击「追加任务」补充更多小组任务。"
-                        },
-                        fontSize = 13.sp,
-                        color = LingGouColors.EspressoInk,
-                    )
-                }
-            },
-            confirmButton = {
-                if (isSoloAgents && !t.agentBrief.isNullOrBlank()) {
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(t.agentBrief))
+                    },
+                    onCopyBrief = {
+                        clipboard.setText(AnnotatedString(agentTaskCopyText(t, number, orderedAgentTasks)))
                         onShowMessage("已复制任务指令")
-                        inspectedTask = null
-                    }) {
-                        Text("复制指令", color = LingGouColors.SunsetApricot, fontWeight = FontWeight.Bold)
+                    },
+                    onDismiss = { inspectedTask = null },
+                )
+            }
+        } else {
+            val assignOptions = if (detail == null) {
+                emptyList()
+            } else {
+                val names = detail.members.map { it.nickname }
+                if (names.size <= 1) names + "待认领" else names
+            }
+            AlertDialog(
+                onDismissRequest = { inspectedTask = null },
+                title = { Text(t.title, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "负责组员：${t.assigneeLabel}",
+                            fontSize = 13.sp,
+                            color = LingGouColors.SunsetApricot,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (detail != null && assignOptions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                assignOptions.forEach { opt ->
+                                    val selected = opt == t.assigneeLabel
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (selected) LingGouColors.ActivePillFill else LingGouColors.AlmondTile)
+                                            .clickable {
+                                                if (!selected) {
+                                                    scope.launch {
+                                                        repo.patchTask(
+                                                            detail.id,
+                                                            t.id,
+                                                            PatchTaskRequest(
+                                                                assigneeType = "HUMAN",
+                                                                assigneeLabel = opt,
+                                                            ),
+                                                        ).onSuccess { updated ->
+                                                            applyUpdate(updated)
+                                                            inspectedTask = updated.tasks.firstOrNull { it.id == t.id }
+                                                            onShowMessage("已重新指派给 $opt")
+                                                        }.onFailure {
+                                                            onShowMessage(it.message ?: "改派失败")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = opt,
+                                            fontSize = 11.sp,
+                                            color = if (selected) Color.White else LingGouColors.WarmTaupe,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = t.agentBrief ?: "点击上方成员标签可随时调整该任务负责人，也可点击「追加任务」补充更多小组任务。",
+                            fontSize = 13.sp,
+                            color = LingGouColors.EspressoInk,
+                        )
                     }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { inspectedTask = null }) {
-                    Text("关闭", color = LingGouColors.WarmTaupe)
-                }
-            },
-        )
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { inspectedTask = null }) {
+                        Text("关闭", color = LingGouColors.WarmTaupe)
+                    }
+                },
+            )
+        }
     }
 
     // Export Preview & System Share Dialog
@@ -1398,11 +1710,22 @@ fun ProjectWorkspaceScreen(
     }
 }
 
+private fun filterNonModeTasksInAgentsMd(content: String, project: ProjectDetailDto): String {
+    val visibleIds = visibleTasks(project.tasks, project.collabMode).map { it.id }.toSet()
+    val hiddenTitles = project.tasks
+        .filter { it.id !in visibleIds }
+        .map { it.title.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    if (hiddenTitles.isEmpty()) return content
+    return content.lineSequence()
+        .filterNot { line -> hiddenTitles.any { title -> line.contains(title) } }
+        .joinToString("\n")
+}
+
 @Composable
 private fun TaskRowItem(
     task: ProjectTaskDto,
-    isSoloAgents: Boolean,
-    highlight: Boolean,
     onToggleDone: () -> Unit,
     onInspect: () -> Unit,
 ) {
@@ -1450,24 +1773,8 @@ private fun TaskRowItem(
 
         Spacer(Modifier.width(8.dp))
 
-        val badgeBg = when {
-            !isSoloAgents && task.assigneeLabel == "待认领" -> LingGouColors.ChipUnselectedBg
-            !isSoloAgents -> LingGouColors.JadeWash
-            task.assigneeLabel == "Architect" -> LingGouColors.PrimaryApricot
-            task.assigneeLabel == "Reviewer" -> LingGouColors.JadeWash
-            task.assigneeLabel.startsWith("Worker") -> LingGouColors.ActivePillFill
-            highlight -> LingGouColors.ApricotWash
-            else -> LingGouColors.AlmondTile
-        }
-        val badgeFg = when {
-            !isSoloAgents && task.assigneeLabel == "待认领" -> LingGouColors.WarmTaupe
-            !isSoloAgents -> LingGouColors.JadeSignal
-            task.assigneeLabel == "Architect" -> LingGouColors.OnPrimaryInk
-            task.assigneeLabel == "Reviewer" -> LingGouColors.JadeSignal
-            task.assigneeLabel.startsWith("Worker") -> Color.White
-            highlight -> LingGouColors.SunsetApricot
-            else -> LingGouColors.WarmTaupe
-        }
+        val badgeBg = if (task.assigneeLabel == "待认领") LingGouColors.ChipUnselectedBg else LingGouColors.JadeWash
+        val badgeFg = if (task.assigneeLabel == "待认领") LingGouColors.WarmTaupe else LingGouColors.JadeSignal
         Box(
             modifier = Modifier
                 .clip(CircleShape)

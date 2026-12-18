@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -90,6 +92,8 @@ import com.linggou.app.core.network.AiThemeProposalDto
 import com.linggou.app.core.network.CreateProjectRequest
 import com.linggou.app.core.network.LingGouRepository
 import com.linggou.app.core.network.ProjectThemeDto
+import com.linggou.app.feature.project.DesktopSelectorRow
+import com.linggou.app.feature.project.DesktopSelectorSheet
 import com.linggou.app.feature.project.IdeaDraft
 import com.linggou.app.feature.project.IdeaDraftStore
 import com.linggou.app.feature.project.ImportedRequirementSummary
@@ -110,6 +114,7 @@ import com.linggou.app.feature.project.hasImportedText
 import com.linggou.app.feature.project.parseCreationDraft
 import com.linggou.app.feature.project.resolveDirectIdeaCreationOutcome
 import com.linggou.app.feature.project.serializeFeatures
+import com.linggou.app.feature.project.stripDesktopSelectionHeader
 import com.linggou.app.feature.project.validateIdeaInput
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CancellationException
@@ -510,10 +515,15 @@ fun ThemesScreen(
             IdeaDraftStore.load(context, session)
         }
         val validPlatforms = PlatformOptions.map { it.first }
+        val savedPlatform = loaded.platform.takeIf { it in validPlatforms } ?: "ANDROID"
         ideaText = loaded.idea
         customName = loaded.customName
-        ideaPlatform = loaded.platform.takeIf { it in validPlatforms } ?: "ANDROID"
-        importedNotes = loaded.imported
+        ideaPlatform = savedPlatform
+        importedNotes = if (savedPlatform == "DESKTOP") {
+            loaded.imported
+        } else {
+            loaded.imported.copy(tech = stripDesktopSelectionHeader(loaded.imported.tech))
+        }
         directIdeaError = null
         pendingNotesSave = null
         loadedDraftKey = draftSessionKey
@@ -1098,10 +1108,16 @@ fun ThemesScreen(
                             creatingProposalKey == null &&
                             pendingNotesSave == null
                         ) {
+                            val nextPlatform = merged.platform.takeIf { it in supportedPlatforms } ?: ideaPlatform
+                            val nextImported = if (nextPlatform == "DESKTOP") {
+                                merged.imported
+                            } else {
+                                merged.imported.copy(tech = stripDesktopSelectionHeader(merged.imported.tech))
+                            }
                             ideaText = merged.idea
                             customName = merged.customName
-                            ideaPlatform = merged.platform.takeIf { it in supportedPlatforms } ?: ideaPlatform
-                            importedNotes = merged.imported
+                            ideaPlatform = nextPlatform
+                            importedNotes = nextImported
                             directIdeaError = null
                             pendingNotesSave = null
                         }
@@ -1389,6 +1405,7 @@ fun ThemesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectIdeaEntryCard(
     ideaText: String,
@@ -1415,6 +1432,7 @@ private fun DirectIdeaEntryCard(
 ) {
     val isOverLimit = ideaText.length > MAX_IDEA_INPUT_CHARS
     val isOverSummaryLimit = !isOverLimit && ideaText.trim().length > MAX_PROJECT_DESC_CHARS
+    var desktopSelectorOpen by rememberSaveable { mutableStateOf(false) }
     val previewName = remember(ideaText) {
         if (ideaText.isBlank()) "" else extractSafeProjectName(ideaText)
     }
@@ -1539,16 +1557,15 @@ private fun DirectIdeaEntryCard(
                 colors = fieldColors,
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PlatformOptions.forEach { (code, label) ->
                     val selected = selectedPlatform == code
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(if (selected) LingGouColors.ActivePillFill else LingGouColors.ChipUnselectedBg)
@@ -1558,6 +1575,12 @@ private fun DirectIdeaEntryCard(
                                 CircleShape,
                             )
                             .clickable(enabled = editingEnabled, role = Role.RadioButton) {
+                                if (code != "DESKTOP" && selectedPlatform == "DESKTOP") {
+                                    val strippedTech = stripDesktopSelectionHeader(importedNotes.tech)
+                                    if (strippedTech != importedNotes.tech) {
+                                        onUpdateImported(importedNotes.copy(tech = strippedTech))
+                                    }
+                                }
                                 onSelectPlatform(code)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1565,12 +1588,31 @@ private fun DirectIdeaEntryCard(
                     ) {
                         Text(
                             text = label,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (selected) Color.White else LingGouColors.WarmTaupe,
                             maxLines = 1,
                         )
                     }
+                }
+            }
+
+            if (selectedPlatform == "DESKTOP") {
+                DesktopSelectorRow(
+                    tech = importedNotes.tech,
+                    enabled = editingEnabled,
+                    onClick = { desktopSelectorOpen = true },
+                )
+                if (desktopSelectorOpen) {
+                    DesktopSelectorSheet(
+                        initialTech = importedNotes.tech,
+                        maxChars = MAX_PLAN_NOTE_CHARS,
+                        onDismiss = { desktopSelectorOpen = false },
+                        onConfirm = { nextTech ->
+                            desktopSelectorOpen = false
+                            onUpdateImported(importedNotes.copy(tech = nextTech))
+                        },
+                    )
                 }
             }
 
@@ -1750,7 +1792,7 @@ private fun ThemeShowcaseCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${theme.platform} · 难度 ${"★".repeat(theme.difficulty)}",
+                    text = "${platformOptionLabel(theme.platform)} · 难度 ${"★".repeat(theme.difficulty)}",
                     fontSize = 11.sp,
                     color = LingGouColors.MutedTaupe,
                 )

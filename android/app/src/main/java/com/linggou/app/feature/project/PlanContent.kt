@@ -76,6 +76,7 @@ internal fun buildPlan(
     val activeTasks = visibleTasks(project.tasks, project.collabMode)
         .sortedWith(compareBy<ProjectTaskDto> { it.sortOrder }.thenBy { it.id })
     val resolvedFeatures = resolveProductFeatures(notes.features, brief, selectedProposal)
+    val desktop = desktopSpecOrNull(project.platform, notes.tech)
     val dynamicDesign = resolveDynamicPackDesign(
         project = project,
         features = resolvedFeatures.items,
@@ -86,7 +87,7 @@ internal fun buildPlan(
     return listOf(
         PlanSection(
             title = "项目背景和灵感",
-            body = buildBackgroundSection(project, projectName, brief, origin, selectedProposal, notes.background),
+            body = buildBackgroundSection(project, projectName, brief, origin, selectedProposal, notes.background, desktop),
         ),
         PlanSection(
             title = "用户与痛点",
@@ -125,15 +126,16 @@ internal fun buildPlan(
                 features = resolvedFeatures.items,
                 notes = notes,
                 dynamicDesign = dynamicDesign,
+                desktop = desktop,
             ),
         ),
         PlanSection(
             title = "技术架构",
-            body = buildTechSection(project, notes.tech),
+            body = buildTechSection(project, notes.tech, desktop),
         ),
         PlanSection(
             title = "排期与分工",
-            body = buildScheduleSection(project, activeTasks, notes.schedule),
+            body = buildScheduleSection(project, origin, notes, activeTasks),
         ),
         PlanSection(
             title = "风险和验收",
@@ -172,6 +174,7 @@ private fun buildBackgroundSection(
     origin: PlanOrigin?,
     selectedProposal: AiThemeProposalDto?,
     backgroundNote: String,
+    desktop: DesktopSpec? = null,
 ): String {
     val editedBackground = backgroundNote.cleanBlock()
     val summary = brief.summary.ifBlank { selectedProposal?.subtitle?.cleanLine().orEmpty() }
@@ -182,6 +185,13 @@ private fun buildBackgroundSection(
         "计划周期：${durationLabel(project.durationTag)}",
         "协作模式：${collabModeLabel(project.collabMode)}",
     )
+    if (desktop != null) {
+        lines += "目标系统：${desktop.os.ifBlank { "跨平台" }}"
+        lines += "桌面技术栈：${desktop.stack.ifBlank { "按老师要求自动推荐" }}"
+        if (desktop.summary.isNotBlank()) {
+            lines += "技术约束：${desktop.summary.trim()}"
+        }
+    }
     if (origin != null) {
         lines += "立项来源：${sourceLabel(origin.source)}"
     }
@@ -481,6 +491,7 @@ private fun buildUiDesignSection(
     features: List<String> = emptyList(),
     notes: PlanNotes? = null,
     dynamicDesign: DynamicPackDesign? = null,
+    desktop: DesktopSpec? = null,
 ): String {
     val resolvedDynamic = dynamicDesign ?: notes?.let { note ->
         resolveDynamicPackDesign(
@@ -492,6 +503,7 @@ private fun buildUiDesignSection(
     }
     if (visualStyle != null && resolvedDynamic != null) {
         val lines = buildDynamicUiDesignSectionLines(resolvedDynamic).toMutableList()
+        appendDesktopUiGuidance(lines, desktop)
         lines += ""
         appendMoodboardBlock(lines, project.moodboard)
         if (!resolvedDynamic.blueprint.skill.isBuiltIn) {
@@ -520,6 +532,7 @@ private fun buildUiDesignSection(
         )
         val lines = mutableListOf<String>()
         lines += buildVisualStylePlanSectionLines(blueprint, project)
+        appendDesktopUiGuidance(lines, desktop)
         lines += ""
         appendMoodboardBlock(lines, project.moodboard)
         if (!blueprint.skill.isBuiltIn) {
@@ -531,7 +544,7 @@ private fun buildUiDesignSection(
         return lines.joinToString("\n").trim()
     }
     val lines = mutableListOf(
-        "平台交互方向：${platformUiGuidance(project.platform, project.pageSkill)}",
+        "平台交互方向：${platformUiGuidance(project.platform, project.pageSkill, desktop)}",
         "",
     )
     appendLayoutBlock(lines, project.layoutTemplate)
@@ -619,7 +632,14 @@ private fun appendPageSkillBlock(lines: MutableList<String>, skill: PageSkillDto
     }
 }
 
-private fun buildTechSection(project: ProjectDetailDto, techNote: String): String {
+private fun buildTechSection(
+    project: ProjectDetailDto,
+    techNote: String,
+    desktop: DesktopSpec? = null,
+): String {
+    if (desktop != null) {
+        return desktopTechLines(desktop, techNote).joinToString("\n").trim()
+    }
     val edited = techNote.cleanBlock()
     if (edited.isNotBlank()) return edited
 
@@ -651,8 +671,9 @@ private fun buildTechSection(project: ProjectDetailDto, techNote: String): Strin
 
 private fun buildScheduleSection(
     project: ProjectDetailDto,
+    origin: PlanOrigin?,
+    notes: PlanNotes,
     activeTasks: List<ProjectTaskDto>,
-    scheduleNote: String,
 ): String {
     val lines = mutableListOf(
         "计划周期：${durationLabel(project.durationTag)}",
@@ -660,7 +681,7 @@ private fun buildScheduleSection(
         "",
     )
 
-    val editedSchedule = scheduleNote.cleanBlock()
+    val editedSchedule = notes.schedule.cleanBlock()
     if (editedSchedule.isNotBlank()) {
         lines += "排期安排："
         lines += editedSchedule
@@ -668,14 +689,68 @@ private fun buildScheduleSection(
         lines += "建议阶段排期（待补充确认）："
         lines += durationPhaseSuggestions(project.durationTag)
     }
-
     lines += ""
+
     if (project.collabMode == "SOLO_AGENTS") {
-        val roles = project.agentRoles.map { it.cleanLine() }.filter { it.isNotBlank() }
-        if (roles.isNotEmpty()) {
-            lines += "已配置协作角色：${roles.joinToString("、")}"
-        } else {
-            lines += "角色分工（待补充）：当前为单人协作模式，建议按产品梳理、界面实现、核心开发与验收测试分时段推进。"
+        val plan = planAgentWork(project, origin, notes)
+        val display = buildAgentWorkDisplay(project, plan)
+        val visibleSolo = visibleTasks(project.tasks, project.collabMode)
+            .sortedWith(compareBy<ProjectTaskDto> { it.sortOrder }.thenBy { it.id })
+        val displayTaskIds = display.tasks.map { it.task.id }.toSet()
+        val preservedVisible = visibleSolo.filter { it.id !in displayTaskIds }
+        when {
+            !display.hasConfirmedTasks -> {
+                if (visibleSolo.isNotEmpty()) {
+                    lines += "当前可见任务（共 ${visibleSolo.size} 项，保留原状态与角色）："
+                    appendSoloVisibleTaskLines(lines, visibleSolo)
+                    lines += "说明：开发包仅导出已确认的 AI 任务，可见手工任务不会被当作开发任务导出。"
+                } else {
+                    lines += "角色与任务分工（待补充）：当前为单人 + AI 协作模式，暂无可见任务。"
+                    val suggestion = plan.reason.cleanBlock().ifBlank {
+                        val featuresText = notes.features.cleanLine()
+                        if (featuresText.isNotBlank()) {
+                            "建议围绕首版功能（$featuresText）在灵构生成并确认分工。"
+                        } else {
+                            "建议先补充首版功能，再在灵构生成并确认分工。"
+                        }
+                    }
+                    lines += "建议：$suggestion"
+                    lines += "说明：开发包暂按本地默认方案生成待确认任务，规划书不将其视为已确认任务。"
+                }
+            }
+
+            display.pendingUpdate -> {
+                lines += "任务分工（待更新）：当前任务与最新功能/计划不一致，以下为预览建议。"
+                lines += "变更预览：新增 ${plan.added} 项、受影响 ${plan.changed} 项、待移除 ${plan.removed} 项。"
+                if (display.tasks.isEmpty()) {
+                    lines += "预览建议：暂无任务预览，请先补充首版功能后再生成分工。"
+                } else {
+                    lines += "预览建议任务（共 ${display.tasks.size} 项）："
+                    appendAgentWorkDisplayLines(lines, display)
+                }
+                if (preservedVisible.isNotEmpty()) {
+                    lines += "现有可见任务（共 ${preservedVisible.size} 项，保留原状态与角色）："
+                    appendSoloVisibleTaskLines(lines, preservedVisible)
+                }
+                lines += "请在灵构确认更新分工，开发包当前按最新功能预览导出。"
+            }
+
+            else -> {
+                if (display.tasks.isNotEmpty()) {
+                    lines += "当前任务分工（共 ${display.tasks.size} 项）："
+                    appendAgentWorkDisplayLines(lines, display)
+                    if (preservedVisible.isNotEmpty()) {
+                        lines += "其他可见任务（共 ${preservedVisible.size} 项，保留原状态与角色）："
+                        appendSoloVisibleTaskLines(lines, preservedVisible)
+                    }
+                } else if (preservedVisible.isNotEmpty()) {
+                    lines += "当前可见任务（共 ${preservedVisible.size} 项，保留原状态与角色）："
+                    appendSoloVisibleTaskLines(lines, preservedVisible)
+                } else {
+                    lines += "当前任务分工（共 0 项）："
+                    lines += "- 暂无可见任务。"
+                }
+            }
         }
     } else {
         if (project.members.isNotEmpty()) {
@@ -687,26 +762,52 @@ private fun buildScheduleSection(
         } else {
             lines += "团队分工（待补充）：当前尚未添加成员，建议明确界面设计、前端/客户端、数据接口与测试各自负责人。"
         }
-    }
 
-    lines += ""
-    if (activeTasks.isNotEmpty()) {
-        val doneCount = activeTasks.count { it.isDone }
-        lines += "当前可见任务分工（共 ${activeTasks.size} 项，已完成 $doneCount 项）："
-        val grouped = activeTasks.groupBy { it.assigneeLabel.cleanLine().ifBlank { "未指派" } }
-        grouped.forEach { (assignee, tasks) ->
-            val groupDone = tasks.count { it.isDone }
-            val summary = tasks.joinToString("；") { task ->
-                val status = if (task.isDone) "已完成" else "待完成"
-                "${task.title.cleanLine()}（${priorityLabel(task.priority)}/$status）"
+        lines += ""
+        if (activeTasks.isNotEmpty()) {
+            val doneCount = activeTasks.count { it.isDone }
+            lines += "当前可见任务分工（共 ${activeTasks.size} 项，已完成 $doneCount 项）："
+            val grouped = activeTasks.groupBy { it.assigneeLabel.cleanLine().ifBlank { "未指派" } }
+            grouped.forEach { (assignee, tasks) ->
+                val groupDone = tasks.count { it.isDone }
+                val summary = tasks.joinToString("；") { task ->
+                    val status = if (task.isDone) "已完成" else "待完成"
+                    "${task.title.cleanLine()}（${priorityLabel(task.priority)}/$status）"
+                }
+                lines += "- $assignee（$groupDone/${tasks.size} 已完成）：$summary"
             }
-            lines += "- $assignee（$groupDone/${tasks.size} 已完成）：$summary"
+        } else {
+            lines += "任务分配（待补充）：当前协作模式下暂无可见任务，建议按阶段拆解任务并明确负责人。"
         }
-    } else {
-        lines += "任务分配（待补充）：当前协作模式下暂无可见任务，建议按阶段拆解任务并明确负责人。"
     }
 
     return lines.joinToString("\n").trim()
+}
+
+private fun appendAgentWorkDisplayLines(
+    lines: MutableList<String>,
+    display: AgentWorkDisplay,
+) {
+    display.tasks.forEach { item ->
+        val assignee = item.assignee.cleanLine().ifBlank { "未指派" }
+        val deps = if (item.dependencyNumbers.isEmpty()) "无" else item.dependencyNumbers.joinToString("、")
+        val features = if (item.features.isEmpty()) "无" else item.features.joinToString("、")
+        val scope = item.scope.cleanLine().ifBlank { "按 TASKS.md 约束" }
+        val progress = if (item.isDone) "手机端已勾选（仍需实际验收）" else "未完成"
+        lines += "- ${item.number} ${item.title.cleanLine()}｜负责人：$assignee｜前置依赖：$deps｜关联功能：$features｜允许范围：$scope｜手机端进度：$progress"
+    }
+}
+
+private fun appendSoloVisibleTaskLines(
+    lines: MutableList<String>,
+    tasks: List<ProjectTaskDto>,
+) {
+    tasks.forEach { task ->
+        val title = task.title.cleanLine().ifBlank { "未命名任务" }
+        val assignee = task.assigneeLabel.cleanLine().ifBlank { "未指派" }
+        val status = if (task.isDone) "已完成（手机端已勾选，仍需验收）" else "未完成"
+        lines += "- $title｜负责人：$assignee｜状态：$status"
+    }
 }
 
 private fun buildRiskAndAcceptanceSection(
@@ -967,9 +1068,47 @@ private fun platformShortLabel(platform: String): String = when (platform.trim()
     else -> platform.cleanLine().ifBlank { "目标" }
 }
 
+private fun desktopSpecOrNull(platform: String, tech: String): DesktopSpec? =
+    if (platform.trim().uppercase() == "DESKTOP") desktopSpec(tech) else null
+
+private fun desktopInteractionGuidance(spec: DesktopSpec): String {
+    val os = spec.os.ifBlank { "跨平台" }
+    val stack = spec.stack.ifBlank { "按老师要求" }
+    val structure = spec.structure.trim()
+    val base = "面向 $os 桌面端（$stack）：以键盘鼠标交互为主，提供清晰焦点态、常用快捷键与菜单/右键操作；窗口缩放支持自由调整大小、最小尺寸约束与高 DPI 适配，宽屏下采用侧栏与主工作区分栏布局。"
+    return if (structure.isNotBlank()) "$base 项目结构：$structure。" else base
+}
+
+private fun appendDesktopUiGuidance(lines: MutableList<String>, desktop: DesktopSpec?) {
+    if (desktop == null) return
+    if (lines.isNotEmpty() && lines.last().isNotBlank()) lines += ""
+    lines += "桌面交互方向：${desktopInteractionGuidance(desktop)}"
+}
+
+private fun desktopTechLines(spec: DesktopSpec, techNote: String): List<String> {
+    val lines = mutableListOf<String>()
+    val edited = techNote.cleanBlock()
+    if (edited.isNotBlank()) {
+        lines += "老师要求与技术选型："
+        lines += edited
+        lines += ""
+    }
+    val os = spec.os.ifBlank { "跨平台" }
+    val stack = spec.stack.ifBlank { "按老师要求自动推荐" }
+    lines += "桌面架构与交付说明（目标系统：$os｜技术栈：$stack）："
+    if (spec.summary.isNotBlank()) lines += "- 总体说明：${spec.summary.trim()}"
+    if (spec.structure.isNotBlank()) lines += "- 项目结构：${spec.structure.trim()}"
+    if (spec.storage.isNotBlank()) lines += "- 数据存储：${spec.storage.trim()}"
+    if (spec.build.isNotBlank()) lines += "- 构建方式：${spec.build.trim()}"
+    if (spec.test.isNotBlank()) lines += "- 测试方式：${spec.test.trim()}"
+    if (spec.artifact.isNotBlank()) lines += "- 交付产物：${spec.artifact.trim()}"
+    return lines
+}
+
 private fun platformUiGuidance(
     platform: String,
     pageSkill: PageSkillDto? = null,
+    desktop: DesktopSpec? = null,
 ): String = when (platform.trim().uppercase()) {
     "ANDROID" -> {
         val isDefaultMaterial = pageSkill == null ||
@@ -985,17 +1124,25 @@ private fun platformUiGuidance(
     "MINIAPP", "WECHAT", "MINIPROGRAM" -> "控制页面层级与首屏信息密度，预留右上角胶囊区安全空间，突出轻量高频操作入口。"
     "IOS" -> "遵循 Human Interface Guidelines，注重清晰的导航标题层级、手势返回一致性与安全区适配。"
     "HARMONYOS", "ARKTS" -> "遵循 HarmonyOS 设计规范，采用声明式卡片与分栏/底部页签结构，兼顾多尺寸屏幕自适应。"
-    "DESKTOP" -> "充分利用宽屏空间组织侧栏与主工作区，提供明确的操作栏反馈与常用快捷交互。"
+    "DESKTOP" -> if (desktop != null) {
+        desktopInteractionGuidance(desktop)
+    } else {
+        "面向桌面端：以键盘鼠标交互为主，提供清晰焦点态、常用快捷键与菜单/右键操作；窗口缩放支持自由调整大小、最小尺寸约束与高 DPI 适配，宽屏下采用侧栏与主工作区分栏布局。"
+    }
     else -> "保持主次信息层级清晰、交互反馈及时，优先适配目标设备的主流视口尺寸。"
 }
 
-private fun platformTechGuidance(platform: String): String = when (platform.trim().uppercase()) {
+private fun platformTechGuidance(
+    platform: String,
+    desktop: DesktopSpec? = null,
+    techNote: String = "",
+): String = when (platform.trim().uppercase()) {
     "ANDROID" -> "- 客户端架构：Kotlin + Jetpack Compose + Material 3，采用单向数据流（ViewModel + StateFlow）拆分界面与状态。\n- 数据与网络：本地配置或离线数据使用 DataStore/Room，远端交互使用 Retrofit/OkHttp + kotlinx.serialization。"
     "WEB" -> "- 前端架构：TypeScript + 现代组件化框架（Vue 或 React）+ 清晰路由与状态管理。\n- 数据与接口：通过 REST API 与后端交互，配合浏览器本地存储缓存草稿与用户偏好。"
     "MINIAPP", "WECHAT", "MINIPROGRAM" -> "- 客户端架构：小程序原生或跨端框架（如 uni-app/Taro），按功能分包控制包体大小。\n- 数据与服务：使用本地 Storage 做轻量缓存，结合后端 API 或云开发实现核心数据持久化。"
     "IOS" -> "- 客户端架构：Swift + SwiftUI，采用 MVVM 分层管理界面状态与业务逻辑。\n- 数据与网络：使用 SwiftData/UserDefaults 做本地存储，URLSession 封装接口请求与错误映射。"
     "HARMONYOS", "ARKTS" -> "- 客户端架构：ArkTS + ArkUI 声明式组件，按页面与业务模块分层解耦。\n- 数据与网络：使用 Preferences/关系型数据库管理本地状态，HTTP 模块处理远端数据同步。"
-    "DESKTOP" -> "- 客户端架构：桌面应用框架（Compose Desktop/Electron/Tauri），拆分主工作区与本地服务层。\n- 数据与存储：使用本地文件或嵌入式数据库保存项目数据，支持导入导出。"
+    "DESKTOP" -> desktopTechLines(desktop ?: desktopSpec(techNote), techNote).joinToString("\n")
     else -> "- 分层架构：建议划分为界面展示层、业务逻辑层与数据存储层，明确模块边界。\n- 持久化与接口：根据课程要求确定本地存储与远端服务边界，统一处理异常状态。"
 }
 
@@ -1139,6 +1286,7 @@ internal fun resolveAgentPackPlanContext(
     val proposalCaution = parseCaution(selectedProposal?.pitfalls.orEmpty())
     val resolved = resolveProductFeatures(notes.features, brief, selectedProposal)
     val visualStyle = findVisualStyle(notes.visualStyleId)
+    val desktop = desktopSpecOrNull(project.platform, notes.tech)
     val mappedSource = when (resolved.source) {
         FeatureSource.NOTES -> AgentPackFeatureSource.NOTES
         FeatureSource.BRIEF -> AgentPackFeatureSource.BRIEF
@@ -1164,10 +1312,15 @@ internal fun resolveAgentPackPlanContext(
             visualStyle = visualStyle,
             features = resolved.items,
             notes = notes,
+            desktop = desktop,
         ),
-        platformName = platformLabel(project.platform),
-        platformUiHint = platformUiGuidance(project.platform, project.pageSkill),
-        platformTechHint = platformTechGuidance(project.platform),
+        platformName = if (desktop != null) {
+            "桌面端（${desktop.os.ifBlank { "跨平台" }}）"
+        } else {
+            platformLabel(project.platform)
+        },
+        platformUiHint = platformUiGuidance(project.platform, project.pageSkill, desktop),
+        platformTechHint = platformTechGuidance(project.platform, desktop, notes.tech),
         durationName = durationLabel(project.durationTag),
         durationHint = durationScopeHint(project.durationTag),
         durationPhases = durationPhaseSuggestions(project.durationTag),

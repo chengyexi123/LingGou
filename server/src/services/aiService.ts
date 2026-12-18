@@ -585,7 +585,7 @@ export async function planProjectTasks(
             priority: TaskPriority.MVP,
             assigneeType: AssigneeType.AGENT,
             assigneeLabel: 'Architect',
-            agentBrief: `项目构想：${input.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 围绕「${input.projectName}」首版功能（${featureList}）冻结数据 Schema、REST/本地接口契约、错误码格式，并将 .env 写入 .worktreeinclude，明确 Worker-A 与 Worker-B 的互斥目录，严禁越界修改公共 Lockfile。\n[验收标准] 输出覆盖「${featureList}」的完整 SPEC.md 与接口 DTO 定义，确认无字段歧义后再启动 Phase 1。`,
+            agentBrief: `项目构想：${input.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md\n[执行要求] 围绕「${input.projectName}」首版功能（${featureList}）冻结数据 Schema、REST/本地接口契约、错误码格式，明确 Worker-A 与 Worker-B 的互斥目录，严禁越界修改公共 Lockfile。\n[验收标准] 输出覆盖「${featureList}」的完整 SPEC.md 与接口 DTO 定义，确认无字段歧义后再启动 Phase 1。`,
           },
           {
             title: buildBoundedTitle('P1 并行切片 A（数据）：', featureList),
@@ -627,7 +627,7 @@ export async function planProjectTasks(
           priority: TaskPriority.MVP,
           assigneeType: AssigneeType.AGENT,
           assigneeLabel: 'Architect',
-          agentBrief: `项目构想：${input.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 围绕「${input.projectName}」冻结数据 Schema、REST/本地接口契约、错误码格式，并将 .env 写入 .worktreeinclude，明确 Worker-A 与 Worker-B 的互斥目录，严禁越界修改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO 定义，确认无字段歧义后再启动 Phase 1。`,
+          agentBrief: `项目构想：${input.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md\n[执行要求] 围绕「${input.projectName}」冻结数据 Schema、REST/本地接口契约、错误码格式，明确 Worker-A 与 Worker-B 的互斥目录，严禁越界修改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO 定义，确认无字段歧义后再启动 Phase 1。`,
         },
         {
           title: 'P1 并行切片 A：数据与核心服务',

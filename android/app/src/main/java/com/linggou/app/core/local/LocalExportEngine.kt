@@ -3,8 +3,108 @@ package com.linggou.app.core.local
 import com.linggou.app.core.network.ExportResponseDto
 import com.linggou.app.core.network.PageSkillDto
 import com.linggou.app.core.network.ProjectDetailDto
+import com.linggou.app.core.network.ProjectTaskDto
+import com.linggou.app.feature.project.agentWorkInfo
+import com.linggou.app.feature.project.workBriefText
 
 object LocalExportEngine {
+    private fun taskCode(index: Int): String = "T" + index.toString().padStart(2, '0')
+
+    private val secretPattern = Regex("(?i)(api[_-]?key|secret|password|access[_-]?token|bearer)\\s*[:=]\\s*\\S+")
+    private val copyEnvPattern = Regex("(?i)\\b(cp|copy|copy-item)\\b.*\\.env\\b")
+
+    /** 仅保留人类可读内容，剔除任何 LGWORK1 元数据行、复制 .env 指令与疑似密钥赋值。 */
+    private fun sanitizeAgentText(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        return text.lines()
+            .map { it.trimEnd() }
+            .filterNot { line ->
+                val trimmed = line.trim()
+                trimmed.contains("LGWORK1") || copyEnvPattern.containsMatchIn(trimmed)
+            }
+            .map { line -> secretPattern.replace(line, "[已省略敏感信息]") }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
+
+    private fun buildAgentsMarkdown(project: ProjectDetailDto): String {
+        val isSoloAgents = project.collabMode == "SOLO_AGENTS"
+        val orderedTasks = project.tasks
+            .filter { !isSoloAgents || it.assigneeType == "AGENT" }
+            .sortedWith(
+                compareBy<ProjectTaskDto> { it.sortOrder }.thenBy { it.id },
+            )
+        val codeByTaskId = orderedTasks.mapIndexed { idx, task -> task.id to taskCode(idx + 1) }.toMap()
+        val infoByTask = orderedTasks.associateWith { agentWorkInfo(it) }
+        val codeByKey = LinkedHashMap<String, String>()
+        orderedTasks.forEach { task ->
+            val code = codeByTaskId.getValue(task.id)
+            infoByTask[task]?.key?.takeIf { it.isNotBlank() }?.let { key -> codeByKey.putIfAbsent(key, code) }
+        }
+        val roles = (if (isSoloAgents) {
+            emptyList()
+        } else {
+            project.agentRoles.map { it.trim() }
+        } + orderedTasks.map { it.assigneeLabel.trim() })
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { listOf("Agent") }
+        val roleLines = roles.joinToString("\n") { role ->
+            val assigned = orderedTasks
+                .filter { it.assigneeLabel.trim() == role }
+                .map { codeByTaskId.getValue(it.id) }
+            if (assigned.isEmpty()) {
+                "- **$role**：暂无分配任务"
+            } else {
+                "- **$role**：负责 ${assigned.joinToString("、")}"
+            }
+        }
+        val taskSections = orderedTasks.mapIndexed { idx, task ->
+            val code = taskCode(idx + 1)
+            val info = infoByTask[task]
+            val status = if (task.isDone) "已完成" else "待办"
+            val depCodes = buildList {
+                info?.dependencies?.forEach { depKey -> add(codeByKey[depKey] ?: depKey) }
+                task.dependsOnTaskId?.let { depId -> codeByTaskId[depId]?.let { add(it) } }
+            }.distinct()
+            val depsText = depCodes.joinToString("、").ifBlank { "无" }
+            val humanBrief = sanitizeAgentText(workBriefText(task)).ifBlank {
+                sanitizeAgentText(info?.instruction.orEmpty())
+            }
+            val briefBlock = if (humanBrief.isNotBlank()) {
+                "\n" + humanBrief.lines().joinToString("\n") { "  > $it" }
+            } else {
+                ""
+            }
+            val metaLines = buildList {
+                info?.features?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }?.let { features ->
+                    add("- 覆盖功能：${features.joinToString("、") { sanitizeAgentText(it) }}")
+                }
+                info?.scope?.takeIf { it.isNotBlank() }?.let { add("- 负责范围：${sanitizeAgentText(it)}") }
+                info?.acceptance?.takeIf { it.isNotBlank() }?.let { add("- 验收标准：${sanitizeAgentText(it)}") }
+            }.joinToString("\n").let { if (it.isBlank()) "" else "\n$it" }
+            buildString {
+                append("### $code · ${task.title}\n")
+                append("- 状态：$status · 角色：`${task.assigneeLabel.ifBlank { "Agent" }}` · 优先级：`${task.priority}`\n")
+                append("- 前置依赖：$depsText\n")
+                if (metaLines.isNotBlank()) append(metaLines).append("\n")
+                append("- 执行要求：$briefBlock")
+            }
+        }.joinToString("\n\n").ifBlank { "暂无任务。" }
+        val modeText = if (isSoloAgents) "单人多 Agent 协作" else "真人小组协作"
+        return buildString {
+            append("# AGENTS.md — ${project.name} 多 Agent 协作手册\n\n")
+            append("> 由「灵构 (LingGou)」根据项目真实任务与 Agent 元数据离线生成\n")
+            append("> 协作模式：$modeText · 目标平台：${project.platform} · 工期：${project.durationTag}\n\n")
+            append("## 1. 项目简介\n\n")
+            append("${project.description.ifBlank { "暂无项目简介" }}\n\n")
+            append("## 2. 角色与分工\n\n")
+            append("$roleLines\n\n")
+            append("## 3. 任务队列与执行说明\n\n")
+            append("$taskSections")
+        }
+    }
+
     fun generate(project: ProjectDetailDto, type: String): ExportResponseDto {
         val palette = when {
             project.palette.size >= 4 -> project.palette.take(4)
@@ -133,61 +233,11 @@ object LocalExportEngine {
                 )
             }
 
-            "agents_md" -> {
-                val roles = project.agentRoles
-                    .takeIf { it.isNotEmpty() && !it.contains("UI Agent") }
-                    ?: listOf("Architect", "Worker-A", "Worker-B", "Reviewer", "Integrator")
-                val agentTasks = project.tasks.filter { it.assigneeType == "AGENT" }.ifEmpty { project.tasks }
-                val taskLines = agentTasks.mapIndexed { i, t ->
-                    val dep = t.dependsOnTaskId?.let { " (前置依赖 Task #$it)" }.orEmpty()
-                    val status = if (t.isDone) "[x]" else "[ ]"
-                    val brief = t.agentBrief?.takeIf { it.isNotBlank() }?.let { raw ->
-                        "\n" + raw.lines().joinToString("\n") { "  > $it" }
-                    }.orEmpty()
-                    "${i + 1}. $status **#${t.id} ${t.title}** — 角色：`${t.assigneeLabel}` · 优先级：`${t.priority}`$dep$brief"
-                }.joinToString("\n\n")
-                ExportResponseDto(
-                    type = type,
-                    filename = "AGENTS.md",
-                    content = """
-                        |# AGENTS.md — ${project.name} 多 Agent 工程编排手册
-                        |
-                        |> 架构范式：Spec-First + Git Worktree 隔离并行 + 对抗式 Review + 单点 Integrator 合流
-                        |> 协作模式：${if (project.collabMode == "SOLO_AGENTS") "单人多 Agent 协作" else "真人小组协作"} · 平台：${project.platform} · 工期：${project.durationTag}
-                        |
-                        |${project.description}
-                        |
-                        |## 1. 四阶段流水线与角色分工
-                        |
-                        |```text
-                        |Phase 0 (Architect)  ──▶ 冻结 SPEC.md / DESIGN.md / 接口契约 / 文件所有权
-                        |Phase 1 (Worker-A/B) ──▶ Git Worktree 隔离分支并行实现（互斥目录，零写冲突）
-                        |Phase 2 (Reviewer)   ──▶ 全新干净上下文、只读对抗审查（对照契约与规范挑刺）
-                        |Phase 3 (Integrator) ──▶ 顺序 Merge 分支、统一收口 Lockfile、全量构建与 E2E
-                        |```
-                        |
-                        |${roles.joinToString("\n") { "- **$it**" }}
-                        |
-                        |## 2. Worktree 隔离与避坑红线
-                        |
-                        |- **并行启动**：`claude --worktree wt-core-data` / `claude --worktree wt-ui-flow`
-                        |- **配置传送门**：在根目录维护 `.worktreeinclude`（写入 `.env` 等未追踪本地配置），并在 `.gitignore` 忽略 `.claude/worktrees/`。
-                        |- **互斥所有权**：并行 Worker 严禁修改对方目录；依赖变更与 Lockfile 仅由 `Integrator` 统一处理。
-                        |- **独立端口**：并行预览服务显式分配不同端口（如 3001 / 3002）。
-                        |
-                        |## 3. 视觉与参考约束
-                        |
-                        |- **配色灵感来源**：$paletteSource（`$accent` / `$bg` / `$ink` / `$surfaceAlt`）
-                        |- **布局骨架约束**：$layoutText${project.layoutTemplate?.let { " — ${it.summary}" }.orEmpty()}
-                        |- **情绪板参考**：${project.moodboard.joinToString("、") { it.title }.ifBlank { "默认规范" }}
-                        |- 执行要求：`Worker-B` 编码与 `Reviewer` 验收前必须先读取 `DESIGN.md`，严禁自由发挥破坏视觉层级。
-                        |
-                        |## 4. 任务队列与可执行 Subagent Brief
-                        |
-                        |${taskLines.ifBlank { "暂无任务，请在 App 中点击「AI 自动编排」生成。" }}
-                    """.trimMargin(),
-                )
-            }
+            "agents_md" -> ExportResponseDto(
+                type = type,
+                filename = "AGENTS.md",
+                content = buildAgentsMarkdown(project),
+            )
 
             else -> {
                 val teamTasks = project.tasks.filter { it.assigneeType == "HUMAN" }.ifEmpty { project.tasks }

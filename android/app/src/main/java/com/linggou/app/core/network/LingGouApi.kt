@@ -107,6 +107,12 @@ interface LingGouApi {
         @Path("taskId") taskId: Int,
     ): ApiEnvelope<ProjectDetailDto>
 
+    @POST("api/v1/projects/{id}/agent-work")
+    suspend fun syncAgentWork(
+        @Path("id") projectId: Int,
+        @Body body: AgentWorkRequest,
+    ): ApiEnvelope<ProjectDetailDto>
+
     @POST("api/v1/projects/{id}/ai-plan")
     suspend fun aiPlanTasks(
         @Path("id") projectId: Int,

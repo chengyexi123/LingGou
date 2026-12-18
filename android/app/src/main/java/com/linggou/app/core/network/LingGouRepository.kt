@@ -6,6 +6,7 @@ import coil.ImageLoader
 import coil.decode.SvgDecoder
 import com.linggou.app.backend.PhoneClient
 import com.linggou.app.backend.PhoneRequest
+import com.linggou.app.backend.neutralizeDesktopLayout
 import com.linggou.app.core.local.DesignSkillCatalog
 import com.linggou.app.core.local.SessionStore
 import kotlinx.coroutines.runBlocking
@@ -132,6 +133,17 @@ class LingGouRepository(
         }
     }
 
+    private fun sanitizeProject(project: ProjectDetailDto): ProjectDetailDto {
+        val layout = project.layoutTemplate ?: return project
+        val sanitized = neutralizeDesktopLayout(layout, project.platform)
+        return if (sanitized == layout) project else project.copy(layoutTemplate = sanitized)
+    }
+
+    private fun sanitizeLayouts(
+        layouts: List<LayoutTemplateDto>,
+        contextPlatform: String?,
+    ): List<LayoutTemplateDto> = layouts.map { neutralizeDesktopLayout(it, contextPlatform) }
+
     // --- Auth (Online Backend Mode) ---
 
     suspend fun login(account: String, password: String): Result<AuthResponseDto> {
@@ -257,68 +269,94 @@ class LingGouRepository(
                     patched ?: created.copy(pageSkill = remoteDefault ?: DesignSkillCatalog.materialDesign3Skill())
                 }
             }
-            ensured.onSuccess { sessionStore.setActiveProjectId(it.id) }
-            return ensured
+            val sanitized = ensured.map(::sanitizeProject)
+            sanitized.onSuccess { sessionStore.setActiveProjectId(it.id) }
+            return sanitized
         }
-        return phone.request<ProjectDetailDto>(PhoneRequest.CreateProject(req)).onSuccess { sessionStore.setActiveProjectId(it.id) }
+        return phone.request<ProjectDetailDto>(PhoneRequest.CreateProject(req))
+            .map(::sanitizeProject)
+            .onSuccess { sessionStore.setActiveProjectId(it.id) }
     }
 
     suspend fun joinProject(inviteCode: String): Result<ProjectDetailDto> {
         if (!isOffline()) {
             val res = unwrap { it.joinProject(JoinProjectRequest(inviteCode)) }
                 .map { project ->
-                    if (project.pageSkill != null) project
+                    val withSkill = if (project.pageSkill != null) project
                     else project.copy(pageSkill = DesignSkillCatalog.materialDesign3Skill())
+                    sanitizeProject(withSkill)
                 }
             res.onSuccess { sessionStore.setActiveProjectId(it.id) }
             return res
         }
-        return phone.request<ProjectDetailDto>(PhoneRequest.JoinProject(inviteCode)).onSuccess { sessionStore.setActiveProjectId(it.id) }
+        return phone.request<ProjectDetailDto>(PhoneRequest.JoinProject(inviteCode))
+            .map(::sanitizeProject)
+            .onSuccess { sessionStore.setActiveProjectId(it.id) }
     }
 
     suspend fun fetchProjectDetail(id: Int): Result<ProjectDetailDto> {
         if (!isOffline()) {
             return unwrap { it.getProjectDetail(id) }.map { project ->
-                if (project.pageSkill != null) project
+                val withSkill = if (project.pageSkill != null) project
                 else project.copy(pageSkill = DesignSkillCatalog.materialDesign3Skill())
+                sanitizeProject(withSkill)
             }
         }
-        return phone.request<ProjectDetailDto>(PhoneRequest.FetchProjectDetail(id))
+        return phone.request<ProjectDetailDto>(PhoneRequest.FetchProjectDetail(id)).map(::sanitizeProject)
     }
 
     suspend fun patchProject(id: Int, req: PatchProjectRequest): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.patchProject(id, req) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.PatchProject(id, req))
+        if (!isOffline()) return unwrap { it.patchProject(id, req) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.PatchProject(id, req)).map(::sanitizeProject)
     }
 
     suspend fun addToMoodboard(projectId: Int, uiExampleId: Int, note: String = ""): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.addToMoodboard(projectId, AddMoodboardRequest(uiExampleId, note)) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.AddToMoodboard(projectId, uiExampleId, note))
+        if (!isOffline()) return unwrap { it.addToMoodboard(projectId, AddMoodboardRequest(uiExampleId, note)) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.AddToMoodboard(projectId, uiExampleId, note)).map(::sanitizeProject)
     }
 
     suspend fun removeFromMoodboard(projectId: Int, uiExampleId: Int): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.removeFromMoodboard(projectId, uiExampleId) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.RemoveFromMoodboard(projectId, uiExampleId))
+        if (!isOffline()) return unwrap { it.removeFromMoodboard(projectId, uiExampleId) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.RemoveFromMoodboard(projectId, uiExampleId)).map(::sanitizeProject)
     }
 
     suspend fun createTask(projectId: Int, req: CreateTaskRequest): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.createTask(projectId, req) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.CreateTask(projectId, req))
+        if (!isOffline()) return unwrap { it.createTask(projectId, req) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.CreateTask(projectId, req)).map(::sanitizeProject)
     }
 
     suspend fun patchTask(projectId: Int, taskId: Int, req: PatchTaskRequest): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.patchTask(projectId, taskId, req) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.PatchTask(projectId, taskId, req))
+        if (!isOffline()) return unwrap { it.patchTask(projectId, taskId, req) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.PatchTask(projectId, taskId, req)).map(::sanitizeProject)
     }
 
     suspend fun deleteTask(projectId: Int, taskId: Int): Result<ProjectDetailDto> {
-        if (!isOffline()) return unwrap { it.deleteTask(projectId, taskId) }
-        return phone.request<ProjectDetailDto>(PhoneRequest.DeleteTask(projectId, taskId))
+        if (!isOffline()) return unwrap { it.deleteTask(projectId, taskId) }.map(::sanitizeProject)
+        return phone.request<ProjectDetailDto>(PhoneRequest.DeleteTask(projectId, taskId)).map(::sanitizeProject)
+    }
+
+    suspend fun syncAgentWork(project: ProjectDetailDto, tasks: List<ProjectTaskDto>): Result<ProjectDetailDto> {
+        val expected = project.tasks.filter { it.assigneeType == "AGENT" }
+        if (!isOffline()) {
+            return unwrap { it.syncAgentWork(project.id, AgentWorkRequest(expected = expected, tasks = tasks)) }
+                .map(::sanitizeProject)
+        }
+        return phone.request<ProjectDetailDto>(
+            PhoneRequest.SyncAgentWork(project.id, expected, tasks),
+        ).map(::sanitizeProject)
+    }
+
+    suspend fun optimizeAgentWork(prompt: String): Result<String> {
+        return phone.request<String>(PhoneRequest.OptimizeAgentWork(prompt))
     }
 
     suspend fun aiPlanTasks(projectId: Int, replace: Boolean = false): Result<AiPlanResponseDto> {
-        if (!isOffline()) return unwrap { it.aiPlanTasks(projectId, AiPlanRequest(replace)) }
+        if (!isOffline()) {
+            return unwrap { it.aiPlanTasks(projectId, AiPlanRequest(replace)) }
+                .map { response -> response.copy(project = sanitizeProject(response.project)) }
+        }
         return phone.request<AiPlanResponseDto>(PhoneRequest.AiPlanTasks(projectId, replace))
+            .map { response -> response.copy(project = sanitizeProject(response.project)) }
     }
 
     suspend fun exportProject(projectId: Int, type: String): Result<ExportResponseDto> {
@@ -374,8 +412,11 @@ class LingGouRepository(
     }
 
     suspend fun fetchLayouts(platform: String?): Result<List<LayoutTemplateDto>> {
-        if (!isOffline()) return unwrap { it.getLayouts(platform) }
+        if (!isOffline()) {
+            return unwrap { it.getLayouts(platform) }.map { sanitizeLayouts(it, platform) }
+        }
         return phone.request<List<LayoutTemplateDto>>(PhoneRequest.FetchLayouts(platform))
+            .map { sanitizeLayouts(it, platform) }
     }
 
     suspend fun fetchSkills(platform: String?, query: String?): Result<List<PageSkillDto>> {

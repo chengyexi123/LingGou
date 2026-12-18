@@ -475,6 +475,7 @@ private fun platformDisplayName(raw: String): String {
         key.equals("ANDROID", ignoreCase = true) -> "Android"
         key.equals("WEB", ignoreCase = true) -> "Web"
         key.equals("JAVA", ignoreCase = true) -> "Java"
+        key.equals("DESKTOP", ignoreCase = true) -> "桌面端"
         else -> key
     }
 }

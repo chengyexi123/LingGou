@@ -65,7 +65,13 @@ internal val PlatformOptions = listOf(
     "ANDROID" to "Android",
     "WEB" to "Web",
     "JAVA" to "Java",
+    "DESKTOP" to "桌面",
 )
+
+internal fun platformOptionLabel(platform: String): String {
+    val normalized = platform.trim().uppercase()
+    return PlatformOptions.firstOrNull { it.first == normalized }?.second ?: platform
+}
 
 internal val CrossDomainPresets = listOf(
     "夜跑声景",
@@ -800,7 +806,7 @@ internal fun CollisionProposalCard(
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        text = proposal.platform,
+                        text = platformOptionLabel(proposal.platform),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isAi) LingGouColors.SunsetApricot else LingGouColors.JadeSignal,

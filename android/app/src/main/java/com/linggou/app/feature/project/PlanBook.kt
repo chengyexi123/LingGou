@@ -350,8 +350,10 @@ internal fun PlanBook(
                         editing -> PlanEditorList(
                             notes = draftNotes,
                             enabled = !busy,
+                            platform = project.platform,
                             onChange = { draftNotes = it },
-                            onAssist = { field -> if (!busy) assistFieldKey = field.key }
+                            onAssist = { field -> if (!busy) assistFieldKey = field.key },
+                            onLimitExceeded = { message -> feedback = PlanFeedback(message, true) },
                         )
                         else -> PlanPreviewList(
                             sections = sections,
@@ -767,9 +769,12 @@ private fun PlanPreviewList(
 private fun PlanEditorList(
     notes: PlanNotes,
     enabled: Boolean,
+    platform: String,
     onChange: (PlanNotes) -> Unit,
-    onAssist: (NoteFieldSpec) -> Unit
+    onAssist: (NoteFieldSpec) -> Unit,
+    onLimitExceeded: (String) -> Unit
 ) {
+    val isDesktopProject = platform.trim().equals("DESKTOP", ignoreCase = true)
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = LingGouColors.EspressoInk,
         unfocusedTextColor = LingGouColors.EspressoInk,
@@ -792,6 +797,7 @@ private fun PlanEditorList(
     ) {
         itemsIndexed(PlanNoteFields, key = { _, field -> field.key }) { index, field ->
             val value = field.read(notes)
+            var desktopSelectorOpen by remember(field.key, platform) { mutableStateOf(false) }
             PorcelainCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = 24.dp
@@ -817,7 +823,11 @@ private fun PlanEditorList(
                         )
                         Text(
                             text = "${value.length}/$MAX_NOTE_CHARS",
-                            color = if (value.length >= MAX_NOTE_CHARS) LingGouColors.JadeSignal else LingGouColors.WarmTaupe,
+                            color = when {
+                                value.length > MAX_NOTE_CHARS -> LingGouColors.DangerSignal
+                                value.length == MAX_NOTE_CHARS -> LingGouColors.JadeSignal
+                                else -> LingGouColors.WarmTaupe
+                            },
                             fontSize = 11.sp
                         )
                         Spacer(Modifier.width(8.dp))
@@ -829,7 +839,13 @@ private fun PlanEditorList(
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = value,
-                        onValueChange = { onChange(field.write(notes, it.take(MAX_NOTE_CHARS))) },
+                        onValueChange = { incoming ->
+                            if (field.key == "tech" && incoming.length > MAX_NOTE_CHARS) {
+                                onLimitExceeded("技术要求最多 $MAX_NOTE_CHARS 字，请精简后再输入，系统不会自动截断老师要求。")
+                            } else {
+                                onChange(field.write(notes, incoming.take(MAX_NOTE_CHARS)))
+                            }
+                        },
                         enabled = enabled,
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text(field.placeholder, fontSize = 13.sp, lineHeight = 19.sp) },
@@ -838,6 +854,25 @@ private fun PlanEditorList(
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors
                     )
+                    if (isDesktopProject && field.key == "tech") {
+                        Spacer(Modifier.height(10.dp))
+                        DesktopSelectorRow(
+                            tech = value,
+                            enabled = enabled,
+                            onClick = { desktopSelectorOpen = true }
+                        )
+                        if (desktopSelectorOpen) {
+                            DesktopSelectorSheet(
+                                initialTech = value,
+                                maxChars = MAX_NOTE_CHARS,
+                                onDismiss = { desktopSelectorOpen = false },
+                                onConfirm = { nextTech ->
+                                    desktopSelectorOpen = false
+                                    onChange(field.write(notes, nextTech))
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

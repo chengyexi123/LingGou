@@ -45,6 +45,7 @@ private enum class PlatformKind {
     ANDROID,
     WEB,
     JAVA,
+    DESKTOP,
     OTHER,
 }
 
@@ -79,6 +80,9 @@ private data class PlatformProfile(
     val deliverables: List<String>,
     val screenshotHint: String,
     val untestedFallback: String,
+    val desktopSpec: DesktopSpec? = null,
+    val uiGuidance: String = "",
+    val platformAcceptance: List<String> = emptyList(),
 )
 
 internal fun buildAgentPack(
@@ -100,7 +104,7 @@ internal fun buildAgentPack(
             title = title,
         )
     }
-    val profile = resolvePlatformProfile(project.platform, ctx)
+    val profile = resolvePlatformProfile(project.platform, ctx, notes.tech)
     val networkMentioned = detectNetworkRequirement(ctx, notes, features)
     val skillPath = project.pageSkill?.let { buildSkillPath(it.slug) }
     val hasReferences = project.moodboard.isNotEmpty()
@@ -126,7 +130,14 @@ internal fun buildAgentPack(
     } else {
         null
     }
-    val tasks = buildTasks(features, profile, skillPath != null, visualBlueprint != null, dynamicDesign)
+    val isSoloAgents = project.collabMode == "SOLO_AGENTS"
+    val agentPlan = if (isSoloAgents) planAgentWork(project, origin, notes) else null
+    val agentDisplay = agentPlan?.let { buildAgentWorkDisplay(project, it) }
+    val tasks = if (agentDisplay != null) {
+        emptyList()
+    } else {
+        buildTasks(features, profile, skillPath != null, visualBlueprint != null, dynamicDesign)
+    }
 
     val orderedFiles = LinkedHashMap<String, String>()
     orderedFiles[PATH_AGENTS] = buildAgentsDoc(
@@ -139,6 +150,7 @@ internal fun buildAgentPack(
         networkMentioned = networkMentioned,
         visualBlueprint = visualBlueprint,
         dynamicDesign = dynamicDesign,
+        agentDisplay = agentDisplay,
     )
     orderedFiles[PATH_CLAUDE] = buildClaudeDoc(
         projectName = safeProjectName,
@@ -186,14 +198,27 @@ internal fun buildAgentPack(
         profile = profile,
         networkMentioned = networkMentioned,
     )
-    orderedFiles[PATH_TASKS] = buildTasksDoc(
-        projectName = safeProjectName,
-        ctx = ctx,
-        notes = notes,
-        tasks = tasks,
-        profile = profile,
-        dynamicDesign = dynamicDesign,
-    )
+    orderedFiles[PATH_TASKS] = if (agentDisplay != null) {
+        buildAgentWorkTasksDoc(
+            projectName = safeProjectName,
+            notes = notes,
+            features = features,
+            display = agentDisplay,
+            profile = profile,
+            visualBlueprint = visualBlueprint,
+            dynamicDesign = dynamicDesign,
+        )
+    } else {
+        buildTasksDoc(
+            projectName = safeProjectName,
+            ctx = ctx,
+            notes = notes,
+            tasks = tasks,
+            profile = profile,
+            visualBlueprint = visualBlueprint,
+            dynamicDesign = dynamicDesign,
+        )
+    }
     orderedFiles[PATH_ACCEPTANCE] = buildAcceptanceDoc(
         projectName = safeProjectName,
         ctx = ctx,
@@ -203,6 +228,7 @@ internal fun buildAgentPack(
         networkMentioned = networkMentioned,
         visualBlueprint = visualBlueprint,
         dynamicDesign = dynamicDesign,
+        agentDisplay = agentDisplay,
     )
     if (dynamicDesign != null) {
         orderedFiles.putAll(
@@ -302,8 +328,11 @@ private fun sanitizeSkillSlug(raw: String): String {
 private fun resolvePlatformProfile(
     rawPlatform: String,
     ctx: AgentPackPlanContext,
+    tech: String,
 ): PlatformProfile {
     return when (rawPlatform.trim().uppercase()) {
+        "DESKTOP" -> buildDesktopProfile(tech)
+
         "ANDROID" -> PlatformProfile(
             kind = PlatformKind.ANDROID,
             displayName = "Android 移动端",
@@ -468,6 +497,103 @@ private fun resolvePlatformProfile(
     }
 }
 
+private fun buildDesktopProfile(tech: String): PlatformProfile {
+    val spec = desktopSpec(tech)
+    val system = sanitizeInlineText(spec.os).ifBlank { "跨平台" }
+    val stack = sanitizeInlineText(spec.stack).ifBlank { "桌面原生技术栈" }
+    val summary = sanitizeInlineText(spec.summary)
+    val storage = sanitizeInlineText(spec.storage).ifBlank { "应用数据目录下的本地文件或嵌入式数据库" }
+    val artifact = sanitizeInlineText(spec.artifact).ifBlank { "对应目标系统的可执行程序或安装包" }
+    val build = sanitizeInlineText(spec.build).ifBlank { "使用「$stack」的标准构建命令" }
+    val test = sanitizeInlineText(spec.test).ifBlank { "使用「$stack」的标准测试命令" }
+    val structure = desktopStructureLines(spec.structure)
+    val stackSummary = if (summary.isBlank()) stack else "$stack；$summary"
+    val platformAcceptance = listOf(
+        "主窗口可正常创建、显示首屏内容并响应基本操作，启动过程无空白窗口、无阻塞性崩溃。",
+        "主窗口调整尺寸、最大化/还原及不同系统缩放/DPI 下布局自适应，控件无重叠、截断或操作入口不可达。",
+        "完整键盘可达：焦点顺序清晰，Tab 可遍历主要操作，Enter/Space 可触发主按钮，Esc 可取消/关闭弹层（如适用），常用快捷操作可完成核心流程。",
+        "本地文件/目录读写权限受控：仅访问应用数据目录或用户显式选择的文件，校验路径穿越与文件大小，权限不足或文件损坏时给出提示且不崩溃。",
+        "核心数据写入本地存储后重启可恢复；异常退出或写入中断不破坏已有数据。",
+        "按目标系统「$system」与「$stack」完成构建、测试及安装/启动交付（$artifact）；受环境限制无法实测的图形界面与安装步骤须标注「未实测」并给出本地复现步骤。",
+    )
+    return PlatformProfile(
+        kind = PlatformKind.DESKTOP,
+        displayName = "桌面客户端（$system · $stack）",
+        defaultStackSummary = stackSummary,
+        recommendedLayers = listOf(
+            "桌面壳层（app / main）：$stack 应用入口、主窗口生命周期、菜单/快捷键与安装打包配置",
+            "界面层（ui）：主窗口、侧栏/工具栏与各功能视图组件，只渲染不可变状态并上报用户事件",
+            "业务层（domain / service）：核心业务规则、输入校验、状态流转与错误转换，可脱离界面独立测试",
+            "数据与系统适配层（data / storage）：$storage；封装本地持久化、用户文件访问与平台能力适配",
+        ),
+        suggestedStructure = structure,
+        localStoragePrimary = storage,
+        localStorageDetails = listOf(
+            "数据保存在 $storage，优先使用当前用户的应用数据目录或用户明确选择的本地文件；读写前校验路径与访问权限。",
+            "写文件采用临时文件加原子替换或事务方式，避免写入中断导致数据损坏；读取损坏数据时给出可读提示并安全兜底。",
+            "仅访问完成功能必需的最小文件/目录范围，不读写无关系统敏感路径；导入导出须校验扩展名、大小与内容格式。",
+            "若采用嵌入式 SQL 存储，所有查询使用参数化绑定，避免字符串拼接 SQL。",
+        ),
+        boundaryKind = "桌面客户端内部模块边界（界面层 → 业务 Service / Repository，系统能力经平台适配接口调用）",
+        boundaryDetails = listOf(
+            "界面层通过 Service / Repository 接口调用业务与本地存储，按「$stack」的工程模块机制组织，不把业务逻辑直接写进窗口事件处理器。",
+            "默认单机本地闭环运行；仅按用户技术正文明确要求的远端能力设计接口，不额外引入未要求的外部服务依赖。",
+            "本地文件、路径与系统命令调用统一收口在数据/平台适配层，做参数与路径校验，禁止拼接未校验的系统命令。",
+        ),
+        existingProjectCheck = desktopExistingProjectCheck(stack),
+        emptyDirInit = "若当前目录仅有本需求包文档，则在不删除文档的前提下，按「$stack」初始化最小可构建/可运行的「$system」桌面工程骨架（包含主窗口入口与分层目录）。",
+        buildCommand = build,
+        testCommand = test,
+        deliverables = listOf(
+            "可编译运行的桌面工程源码（$stack，目标系统：$system）",
+            "构建与安装交付产物：$artifact",
+            "自动化测试与构建日志（测试命令：$test）",
+            "主窗口核心界面截图（覆盖主要功能流程与窗口缩放状态，若环境允许）",
+        ),
+        screenshotHint = "优先截取桌面主窗口首屏及覆盖主要功能流程的关键界面（含不同窗口尺寸或 DPI 缩放状态），存入 artifacts/screenshots/；若缺少桌面图形显示环境，请在未实测说明中如实注明。",
+        untestedFallback = "若当前环境缺少「$stack」SDK/运行时、桌面图形显示或安装打包工具，至少完成工程构建/静态检查与核心逻辑单元测试，并将 GUI 交互、主窗口缩放、键盘操作及安装包验证标记为「未实测」并给出本地构建运行命令。",
+        desktopSpec = spec,
+        uiGuidance = "采用桌面主窗口布局（侧栏/工具栏 + 主工作区）组织功能入口与信息层级；支持窗口缩放、最小尺寸约束、键盘焦点与快捷键操作；遵循「$system」桌面端交互习惯并适配「$stack」组件体系。",
+        platformAcceptance = platformAcceptance,
+    )
+}
+
+private fun desktopStructureLines(raw: String): List<String> =
+    sanitizeBlockText(raw)
+        .lines()
+        .map { it.trim() }
+        .filter { it.isNotBlank() && !it.startsWith("`") }
+        .ifEmpty {
+            listOf(
+                "src/app/       桌面应用入口、主窗口与平台适配",
+                "src/ui/        主窗口界面、侧栏与功能视图组件",
+                "src/domain/    核心业务规则与状态管理",
+                "src/data/      本地存储与文件读写",
+                "tests/         核心业务与数据层自动化测试",
+            )
+        }
+
+private fun desktopExistingProjectCheck(stack: String): String {
+    val marker = when {
+        stack.contains("WPF", ignoreCase = true) || stack.contains("Avalonia", ignoreCase = true) ->
+            "*.sln / *.csproj 与 dotnet 工程配置"
+        stack.contains("PySide6", ignoreCase = true) || stack.contains("Python", ignoreCase = true) ->
+            "pyproject.toml / requirements.txt 与 Python 虚拟环境配置"
+        stack.contains("Electron", ignoreCase = true) ->
+            "package.json 与 Electron 主进程/渲染进程配置"
+        stack.contains("Tauri", ignoreCase = true) ->
+            "package.json 与 src-tauri/（tauri.conf.json、Cargo.toml）"
+        stack.contains("JavaFX", ignoreCase = true) || stack.contains("Java", ignoreCase = true) ->
+            "pom.xml / build.gradle 与 JavaFX 模块配置"
+        stack.contains("Qt", ignoreCase = true) ->
+            "CMakeLists.txt / *.pro 与 Qt 工程配置"
+        stack.contains("SwiftUI", ignoreCase = true) || stack.contains("Swift", ignoreCase = true) ->
+            "Package.swift / *.xcodeproj 与 SwiftUI 工程配置"
+        else -> "与「$stack」对应的桌面工程配置文件与源码目录"
+    }
+    return "先检查当前或父目录是否已有 $marker；若已有则沿用现有工程结构、包管理器、目标系统与依赖版本增量开发，不要覆盖已有正常模块。"
+}
+
 private fun detectNetworkRequirement(
     ctx: AgentPackPlanContext,
     notes: PlanNotes,
@@ -514,10 +640,13 @@ private fun buildTasks(
             profile.emptyDirInit,
             themeStep,
         ),
-        acceptance = listOf(
-            "工程可通过构建命令（${profile.buildCommand}）完成首次编译。",
-            "基础测试命令（${profile.testCommand}）可执行且无环境配置错误。",
-        ),
+        acceptance = buildList {
+            add("工程可通过构建命令（${profile.buildCommand}）完成首次编译。")
+            add("基础测试命令（${profile.testCommand}）可执行且无环境配置错误。")
+            if (profile.kind == PlatformKind.DESKTOP) {
+                add("桌面主窗口可正常创建并显示基础界面，窗口缩放与键盘焦点行为正常。")
+            }
+        },
     )
 
     tasks += PackTask(
@@ -601,8 +730,13 @@ private fun buildTasks(
 
     val polishId = formatSequentialId("T", features.size + 4)
     val skillCue = if (hasPageSkill) "与 skills/ 下的页面设计规范" else ""
+    val firstPolishStep = if (profile.kind == PlatformKind.DESKTOP) {
+        "对照 DESIGN.md$skillCue 检查桌面主窗口布局层次、配色对比度与间距节奏，并在不同窗口尺寸与 DPI 缩放下验证布局适配和键盘可达性。"
+    } else {
+        "对照 DESIGN.md$skillCue 检查页面层次、配色对比度、间距节奏与不同尺寸视口适配。"
+    }
     val polishSteps = mutableListOf(
-        "对照 DESIGN.md$skillCue 检查页面层次、配色对比度、间距节奏与不同尺寸视口适配。",
+        firstPolishStep,
         "按 PRD.md 核心流程串联 $featureRange，检查跨页面跳转、返回状态保持与空/错态一致性。",
     )
     if (dynamicDesign != null) {
@@ -626,20 +760,28 @@ private fun buildTasks(
     )
 
     val verifyId = formatSequentialId("T", features.size + 5)
+    val verifySteps = mutableListOf(
+        "执行全量编译（${profile.buildCommand}）与自动化测试（${profile.testCommand}），修复全部失败项。",
+        "逐条核对 ACCEPTANCE.md 中的 $featureRange 与补充验收标准，留存运行日志、构建产物及关键页面截图。",
+        "对受限于运行环境无法实测的项目，按 AGENTS.md 规范填写「未实测」说明与复现步骤。",
+    )
+    val verifyAcceptance = mutableListOf(
+        "编译与自动化测试全部通过，产出实际交付物。",
+        "ACCEPTANCE.md 核对结果完整、真实，未实测项已明确标注原因。",
+    )
+    if (profile.platformAcceptance.isNotEmpty()) {
+        profile.platformAcceptance.forEach { item ->
+            verifySteps += "桌面端专项验收：$item"
+        }
+        verifyAcceptance += "桌面主窗口、窗口缩放与键盘可达性、本地文件权限等专项验收项均实际核对通过。"
+    }
     tasks += PackTask(
         id = verifyId,
         title = "全量构建测试、验收核对与交付产物整理",
         featureRef = "总验收（$featureRange）",
         dependencies = listOf(polishId),
-        steps = listOf(
-            "执行全量编译（${profile.buildCommand}）与自动化测试（${profile.testCommand}），修复全部失败项。",
-            "逐条核对 ACCEPTANCE.md 中的 $featureRange 与补充验收标准，留存运行日志、构建产物及关键页面截图。",
-            "对受限于运行环境无法实测的项目，按 AGENTS.md 规范填写「未实测」说明与复现步骤。",
-        ),
-        acceptance = listOf(
-            "编译与自动化测试全部通过，产出实际交付物。",
-            "ACCEPTANCE.md 核对结果完整、真实，未实测项已明确标注原因。",
-        ),
+        steps = verifySteps,
+        acceptance = verifyAcceptance,
     )
 
     return tasks
@@ -655,6 +797,7 @@ private fun buildAgentsDoc(
     networkMentioned: Boolean,
     visualBlueprint: VisualDesignBlueprint? = null,
     dynamicDesign: DynamicPackDesign? = null,
+    agentDisplay: AgentWorkDisplay? = null,
 ): String = buildString {
     val featureRange = if (features.size == 1) {
         features.first().id
@@ -708,6 +851,11 @@ private fun buildAgentsDoc(
     appendLine("## 1. 项目概览（已确认）")
     appendLine("- **项目名称**：$projectName")
     appendLine("- **目标平台**：${profile.displayName}")
+    if (profile.desktopSpec != null) {
+        appendLine("- **目标系统**：${sanitizeInlineText(profile.desktopSpec.os)}")
+        appendLine("- **桌面技术栈**：${sanitizeInlineText(profile.desktopSpec.stack)}")
+        appendLine("- **桌面构建/测试与交付**：构建 `${sanitizeInlineText(profile.desktopSpec.build)}`；测试 `${sanitizeInlineText(profile.desktopSpec.test)}`；安装/可执行产物 ${sanitizeInlineText(profile.desktopSpec.artifact)}")
+    }
     appendLine("- **周期定位**：${sanitizeInlineText(ctx.durationName)}（${sanitizeInlineText(ctx.durationHint)}）")
     appendLine("- **首版功能范围**：共 ${features.size} 项（$featureRange），详见 `PRD.md`")
     if (dynamicDesign != null) {
@@ -782,8 +930,13 @@ private fun buildAgentsDoc(
     appendLine("${step++}. `$PATH_ARCHITECTURE`：已确认技术要求、平台默认栈与工程分层边界")
     appendLine("${step++}. `$PATH_DATABASE`：核心数据结构与本地持久化方案")
     appendLine("${step++}. `$PATH_API`：模块/服务调用边界与接口契约")
-    appendLine("${step++}. `$PATH_TASKS`：按依赖顺序拆分的实现任务（`T01` 起）")
-    appendLine("${step++}. `$PATH_ACCEPTANCE`：逐项功能验收清单、风险核对与交付汇报模板")
+    if (agentDisplay != null) {
+        appendLine("${step++}. `$PATH_TASKS`：唯一任务分工清单（`T01` 起，含关联功能、负责人、前置依赖、允许范围与验收条件）")
+        appendLine("${step++}. `$PATH_ACCEPTANCE`：按任务编号（`T` 编号）引用验收、逐项功能验收、风险核对与交付汇报模板")
+    } else {
+        appendLine("${step++}. `$PATH_TASKS`：按功能编号（`$featureRange`）与任务依赖组织的实现任务清单")
+        appendLine("${step++}. `$PATH_ACCEPTANCE`：按功能编号（`F` 编号）逐项验收、风险核对与交付汇报模板")
+    }
     appendLine()
 
     appendLine("## 4. 工作区检查与工程初始化")
@@ -796,15 +949,35 @@ private fun buildAgentsDoc(
     appendLine("- 保留本目录中的所有需求包文档，不要删除或清空它们。")
     appendLine()
 
-    appendLine("## 5. 开发、编译、修复与测试循环")
-    appendLine("1. **严格按依赖顺序推进**：依照 `$PATH_TASKS` 从 `T01` 开始依次完成骨架搭建 → 本地数据层 → 业务边界层 → `$featureRange` 逐项实现 → 界面打磨与回归。")
-    appendLine("2. **每阶段即编译即测试**：每完成一个关键任务或功能模块，立刻执行编译与测试；若失败，先根据报错定位修复，再继续下一任务。")
+    appendLine("## 5. 执行方式、分工、回报与复测规则")
+    val soloPlan = agentDisplay?.plan
+    val laneLimit = (soloPlan?.lanes ?: 1).coerceAtLeast(1)
+    if (agentDisplay != null) {
+        if (agentDisplay.pendingUpdate) {
+            appendLine("- **待更新提示**：已保存任务与最新功能/计划不一致，尚未重新确认；`$PATH_TASKS` 与 `$PATH_ACCEPTANCE` 已按最新功能给出预览建议并保留原负责人与依赖，确认更新前不得把旧任务当作最新已确认分工。")
+        } else if (!agentDisplay.hasConfirmedTasks) {
+            appendLine("- **本地默认分工说明**：当前无已确认任务，`$PATH_TASKS` 采用与分工规则一致的本地默认方案（${agentWorkSourceText(agentDisplay.plan.source)}）供外部工具直接执行，并以 `$PATH_ACCEPTANCE` 按任务编号验收。")
+        } else {
+            appendLine("- **继承已应用计划**：`$PATH_TASKS` 继承已应用任务的负责人、前置依赖、范围与验收（${agentWorkSourceText(agentDisplay.plan.source)}），不要另起固定角色流水线。")
+        }
+    }
+    if (agentDisplay != null) {
+        appendLine("1. **唯一分工与验收依据**：`$PATH_TASKS` 是唯一任务清单（从 `T01` 起连续编号），逐项写明负责人、前置依赖、允许改动范围与验收条件；`$PATH_ACCEPTANCE` 按任务编号列出必须实际执行的验收步骤。开工前先检查已有仓库与可用工具能力，不要套用固定角色流水线，也不要额外拆分角色说明文件。")
+        appendLine("2. **默认单会话执行**：优先使用单会话按 `$PATH_TASKS` 的任务编号与前置依赖推进；即使只有一个可用的 AI 会话，也要能独立完成全部必做任务，不等待不存在的协作者。")
+        appendLine("3. **按能力并行**：仅当依赖已全部完成、允许改动范围互斥、任务可独立测试、工具确实支持并行且额度允许时，才可并行（本项目建议最多 $laneLimit 路，通常 1～2 路）；多个任务修改同一文件或公共入口时由主会话串行处理；工具不支持并行、项目无需 Git、多端口或服务端时不要额外添加这些要求。")
+        appendLine("4. **任务回报**：每完成一个任务编号，交回改动文件、实际执行过的检查/测试命令与结果、结果摘要和剩余阻塞；受环境限制未实测的项目必须标记「待验证/未实测」并给出本地复现步骤，**不得用手机端任务勾选代替实际开发与验收**。")
+        appendLine("5. **复核失败退回与复测**：复核或验收失败必须退回对应任务修复，并重新执行相关测试与 `$PATH_ACCEPTANCE` 中该 `T` 编号的验收项；只有全部必做任务均实际验证通过后才可声明交付。")
+    } else {
+        appendLine("1. **唯一任务与验收依据**：`$PATH_TASKS` 是按功能编号（$featureRange）与任务依赖组织的任务清单；`$PATH_ACCEPTANCE` 按功能编号（`F` 编号）列出必须实际执行的验收步骤。开工前先检查已有仓库与可用工具能力，不要套用固定角色流水线，也不要额外拆分角色说明文件。")
+        appendLine("2. **按任务依赖推进**：优先使用单会话按 `$PATH_TASKS` 的前置依赖顺序推进；即使只有一个可用的 AI 会话，也要能独立完成全部必做任务，不等待不存在的协作者。")
+        appendLine("3. **按能力并行**：仅当依赖已全部完成、任务可独立测试、工具确实支持并行且额度允许时，才可并行（本项目建议最多 $laneLimit 路）；多个任务修改同一文件或公共入口时由主会话串行处理；工具不支持并行、项目无需 Git、多端口或服务端时不要额外添加这些要求。")
+        appendLine("4. **任务回报**：每完成一个任务，交回改动文件、实际执行过的检查/测试命令与结果、结果摘要和剩余阻塞；受环境限制未实测的项目必须标记「待验证/未实测」并给出本地复现步骤，**不得用手机端任务勾选代替实际开发与验收**。")
+        appendLine("5. **复核失败退回与复测**：复核或验收失败必须退回对应任务修复，并重新执行相关测试与 `$PATH_ACCEPTANCE` 中相关 `F` 编号的验收项；只有全部必做任务均实际验证通过后才可声明交付。")
+    }
+    appendLine("6. **每阶段即编译即测试**：完成一个任务或关键功能后立刻执行编译与测试，失败先定位修复再继续；并保留实际输出日志。")
     appendLine("   - 推荐构建命令：`${profile.buildCommand}`")
     appendLine("   - 推荐测试命令：`${profile.testCommand}`")
-    appendLine("3. **工具与环境宽松约定**：")
-    appendLine("   - **不强制多 Agent 协作**：单 Agent 按顺序高质量完成即可。")
-    appendLine("   - **不强制 Git 操作**：不要求初始化仓库、建分支或提交 Commit。")
-    appendLine("   - **不强制固定端口**：若需本地预览或启动本地服务，自动选择空闲端口或直接通过命令/测试验证即可。")
+    appendLine("7. **工具与环境宽松约定**：不强制多 Agent 协作、不强制 Git 操作、不强制固定端口；若需本地预览或启动本地服务，自动选择空闲端口或直接通过命令/测试验证即可。")
     appendLine()
 
     appendLine("## 6. 交付结果与截图产物")
@@ -824,7 +997,19 @@ private fun buildAgentsDoc(
     appendLine()
 
     appendLine("## 7. 验收汇报与「未实测」诚实说明")
-    appendLine("- 最终汇报必须逐条对照 `$PATH_ACCEPTANCE` 中的 `$featureRange` 与补充验收项，写明每项状态（通过 / 部分完成 / 未实测）及验证方式。")
+    if (agentDisplay != null) {
+        appendLine("- 最终汇报必须逐条对照 `$PATH_ACCEPTANCE` 中的 `$featureRange`、`T01` 起各任务验收项与补充验收项，写明每项状态（通过 / 部分完成 / 未实测）及验证方式。")
+        appendLine("- **手机端任务勾选仅代表进度记录，不得据此跳过实际开发、测试与验收**；所有必做 `T` 任务及验收步骤都必须实际执行并核对。")
+    } else {
+        appendLine("- 最终汇报必须逐条对照 `$PATH_ACCEPTANCE` 中的 `$featureRange` 功能验收项与补充验收项，写明每项状态（通过 / 部分完成 / 未实测）及验证方式。")
+        appendLine("- **手机端任务勾选仅代表进度记录，不得据此跳过实际开发、测试与验收**；所有必做任务及验收步骤都必须实际执行并核对。")
+    }
+    if (profile.platformAcceptance.isNotEmpty()) {
+        appendLine("- **桌面端专项验收（必须实际执行核对）**：")
+        profile.platformAcceptance.forEach { item ->
+            appendLine("  - [ ] $item")
+        }
+    }
     appendLine("- ${profile.untestedFallback}")
     appendLine("- **禁止编造**未运行过的测试通过结果、虚假构建产物或虚构截图。")
 }
@@ -889,6 +1074,10 @@ private fun buildPrdDoc(
     appendLine("## 1. 项目基础信息（已确认）")
     appendLine("- **项目名称**：$projectName")
     appendLine("- **目标平台**：${profile.displayName}")
+    if (profile.desktopSpec != null) {
+        appendLine("- **桌面目标系统与技术栈**：${sanitizeInlineText(profile.desktopSpec.os)} · ${sanitizeInlineText(profile.desktopSpec.stack)}")
+        appendLine("- **桌面交付与本地存储**：交付 ${sanitizeInlineText(profile.desktopSpec.artifact)}；本地存储 ${sanitizeInlineText(profile.desktopSpec.storage)}")
+    }
     appendLine("- **开发周期**：${sanitizeInlineText(ctx.durationName)}（${sanitizeInlineText(ctx.durationHint)}）")
     appendLine("- **首版功能来源**：${featureSourceLabel(ctx.featureSource)}")
     appendLine()
@@ -987,6 +1176,9 @@ private fun buildPrdDoc(
     }
     appendLine("### 首版非目标边界（防止范围蔓延）")
     appendLine("- 不实现未列入 `F01`～`${features.last().id}` 的外围扩展模块。")
+    if (profile.kind == PlatformKind.DESKTOP) {
+        appendLine("- 桌面客户端按已确认的目标系统与桌面技术栈落地，不引入技术正文未要求的服务端依赖或移动端导航范式。")
+    }
     if (!networkMentioned) {
         appendLine("- 不凭空引入远端账号注册、云同步或外部第三方付费接口，确保单机离线可演示。")
     } else {
@@ -1159,7 +1351,8 @@ private fun buildDesignDoc(
     if (profile.kind == PlatformKind.JAVA) {
         appendLine("- **Java 形态适配**：若项目以桌面/Web 界面交付，遵循上述布局与配色；若以 CLI 或纯服务端形态交付，保证命令行输出排版清晰、错误提示结构化可读。")
     } else {
-        appendLine("- **平台适配**：${sanitizeInlineText(ctx.platformUiHint)}")
+        val platformUiHint = profile.uiGuidance.ifBlank { sanitizeInlineText(ctx.platformUiHint) }
+        appendLine("- **平台适配**：$platformUiHint")
     }
 }
 
@@ -1178,6 +1371,10 @@ private fun buildArchitectureDoc(
     appendLine("## 1. 已确认约束")
     appendLine("- **目标平台**：${profile.displayName}")
     appendLine("- **周期定位**：${sanitizeInlineText(ctx.durationName)}")
+    if (profile.desktopSpec != null) {
+        appendLine("- **桌面目标系统与技术栈**：${sanitizeInlineText(profile.desktopSpec.os)} · ${sanitizeInlineText(profile.desktopSpec.stack)}")
+        appendLine("- **桌面本地存储与交付安装产物**：${sanitizeInlineText(profile.desktopSpec.storage)}；${sanitizeInlineText(profile.desktopSpec.artifact)}")
+    }
     val techNote = sanitizeBlockText(notes.tech)
     if (techNote.isNotBlank()) {
         appendLine("- **用户指定技术方案（已确认，优先遵循；用户资料引用）**：")
@@ -1210,6 +1407,9 @@ private fun buildArchitectureDoc(
         appendLine("- **完全离线闭环（已确认默认原则）**：首版不需要联网、不需要部署远端后端或云数据库，所有核心功能均通过本地存储直接闭环运行。")
         appendLine("- **扩展预留（可调整推断）**：通过 Repository/Service 接口隔离数据来源，未来若需接入远端服务只需替换数据层实现。")
     }
+    if (profile.kind == PlatformKind.DESKTOP) {
+        appendLine("- **桌面本地闭环约束**：默认以主窗口与本地存储完成全部核心功能；仅当用户技术正文明确提出时才接入远端能力，不额外引入未要求的外部服务依赖。")
+    }
     appendLine()
 
     appendLine("## 4. 构建、测试与交付基线（可调整推断）")
@@ -1223,6 +1423,9 @@ private fun buildArchitectureDoc(
     appendLine("## 5. 架构风险与防控建议")
     appendLine("- 避免把持久化逻辑直接耦合在界面组件内，确保业务规则可脱离界面独立单测。")
     appendLine("- 所有外部输入（用户输入、本地文件内容）均在边界层校验，杜绝注入、路径穿越与未捕获异常。")
+    if (profile.kind == PlatformKind.DESKTOP) {
+        appendLine("- 桌面端须重点验证主窗口生命周期、窗口缩放与 DPI 适配、键盘焦点/快捷键可达性，以及本地文件读写权限与路径安全边界。")
+    }
     risks.forEach { risk ->
         appendLine("> - 关联项目风险（用户资料引用）：$risk")
     }
@@ -1360,6 +1563,9 @@ private fun buildDatabaseDoc(
     profile.localStorageDetails.forEach { detail ->
         appendLine("  - $detail")
     }
+    if (profile.kind == PlatformKind.DESKTOP) {
+        appendLine("- **桌面本地存储定位**：数据保存在用户本机应用数据目录或用户显式选择的本地文件中，重启/升级后可恢复；不要求部署外部数据库服务。")
+    }
     if (!networkMentioned) {
         appendLine("- **离线约束**：不要求搭建外部数据库服务，所有数据在本地即可完成持久化与恢复。")
     }
@@ -1399,6 +1605,9 @@ private fun buildApiDoc(
     profile.boundaryDetails.forEach { detail ->
         appendLine("  - $detail")
     }
+    if (profile.kind == PlatformKind.DESKTOP) {
+        appendLine("- **桌面调用边界**：界面与系统能力通过本地 Service / Repository 及必要的平台适配接口交互；默认不依赖远端服务，仅按技术正文实现明确要求的集成。")
+    }
     if (networkMentioned) {
         appendLine("- **远端接口处理原则**：若需求涉及外部接口，请先定义清晰的抽象接口并提供可离线运行的本地实现，切勿硬编码无法访问的外部地址或凭据。")
     } else {
@@ -1430,18 +1639,179 @@ private fun buildApiDoc(
     }
 }
 
+private fun buildAgentWorkTasksDoc(
+    projectName: String,
+    notes: PlanNotes,
+    features: List<FeatureSpec>,
+    display: AgentWorkDisplay,
+    profile: PlatformProfile,
+    visualBlueprint: VisualDesignBlueprint? = null,
+    dynamicDesign: DynamicPackDesign? = null,
+): String = buildString {
+    val plan = display.plan
+    appendLine("# TASKS.md — $projectName 实现任务清单")
+    appendLine()
+    appendLine("本清单是当前协作模式下唯一的分工与执行依据：任务按 `T01` 起连续编号，逐项写明关联功能、负责人、前置依赖、允许改动范围与可验证验收条件。执行方式默认单会话按依赖推进，满足条件时再按能力并行。")
+    appendLine()
+    if (profile.desktopSpec != null) {
+        appendLine("> 桌面端配置：目标系统 ${sanitizeInlineText(profile.desktopSpec.os)}；技术栈 ${sanitizeInlineText(profile.desktopSpec.stack)}；构建 `${profile.buildCommand}`；测试 `${profile.testCommand}`；交付安装产物 ${sanitizeInlineText(profile.desktopSpec.artifact)}。")
+    }
+    appendLine("> 说明：手机端任务勾选仅记录进度，**不能据此跳过实际开发、测试与验收**；所有验收项都必须实际执行并核对结果。")
+    if (display.pendingUpdate) {
+        appendLine(">")
+        appendLine("> **待更新提示**：已保存任务与最新功能/计划不一致，尚未重新确认；以下为按最新功能生成的预览建议（已保留现有任务的负责人与依赖），确认更新前不得把过时任务当作最新已确认分工。")
+    } else if (!display.hasConfirmedTasks) {
+        appendLine(">")
+        appendLine("> **本地默认分工**：当前暂无已确认任务，以下采用与分工规则一致的本地默认方案（${agentWorkSourceText(plan.source)}）生成，供外部工具按 `T01` 起任务执行。")
+    } else {
+        appendLine(">")
+        appendLine("> **计划继承**：以下任务继承已应用计划的负责人、前置依赖、范围与验收（${agentWorkSourceText(plan.source)}）。")
+    }
+    appendLine()
+
+    val confirmedConstraints = listOf(
+        "目标用户与场景" to notes.audience,
+        "核心功能范围" to notes.features,
+        "核心使用流程" to notes.flow,
+        "技术栈与约束" to notes.tech,
+        "验收标准" to notes.acceptance,
+    ).filter { (_, value) -> sanitizeBlockText(value.orEmpty()).isNotBlank() }
+    if (confirmedConstraints.isNotEmpty()) {
+        appendLine("## 项目执行约束（用户已确认）")
+        appendLine("以下内容为用户直接确认的原文，执行时用户输入优先于自动推断，须严格尊重原文：")
+        appendLine()
+        confirmedConstraints.forEach { (label, value) ->
+            appendLine("### $label")
+            appendLine(quoteUserBlock(sanitizeBlockText(value.orEmpty())))
+            appendLine()
+        }
+    }
+
+    appendLine("## 1. 任务总览表")
+    appendLine("| 任务编号 | 任务名称 | 关联功能 | 负责人 | 前置依赖 | 允许范围 | 核心验收条件 |")
+    appendLine("| --- | --- | --- | --- | --- | --- | --- |")
+    display.tasks.forEach { item ->
+        val featureText = if (item.features.isEmpty()) "无" else item.features.joinToString("、")
+        val deps = if (item.dependencyNumbers.isEmpty()) "无" else item.dependencyNumbers.joinToString("、")
+        val summaryAcceptance = item.acceptance.firstOrNull().orEmpty()
+        appendLine(
+            "| ${item.number} | ${escapeMarkdownTableCell(item.title)} | $featureText | ${escapeMarkdownTableCell(item.assignee)} | $deps | ${escapeMarkdownTableCell(item.scope)} | ${escapeMarkdownTableCell(summaryAcceptance)} |",
+        )
+    }
+    appendLine()
+
+    appendDesignConstraintsSections(visualBlueprint, dynamicDesign)
+
+    appendLine("## 1.3 首版功能编号追踪")
+    appendLine("| 功能编号 | 功能名称 |")
+    appendLine("| --- | --- |")
+    features.forEach { feature ->
+        appendLine("| ${feature.id} | ${escapeMarkdownTableCell(feature.title)} |")
+    }
+    appendLine()
+
+    appendLine("## 2. 任务执行明细")
+    display.tasks.forEach { item ->
+        val featureText = if (item.features.isEmpty()) "无" else item.features.joinToString("、")
+        val deps = if (item.dependencyNumbers.isEmpty()) "无" else item.dependencyNumbers.joinToString("、")
+        appendLine("### ${item.number}：${item.title}")
+        appendLine("- **关联功能**：$featureText")
+        appendLine("- **负责人**：${item.assignee}")
+        appendLine("- **前置依赖**：$deps")
+        if (item.blockerTitles.isNotEmpty()) {
+            appendLine("- **当前未完成前置**：${item.blockerTitles.joinToString("、")}（需先完成并通过验证）")
+        }
+        appendLine("- **允许改动范围**：${item.scope}")
+        if (item.isMarked) {
+            val instructionLines = splitAgentWorkLines(item.instruction)
+            if (instructionLines.isNotEmpty()) {
+                appendLine("- **执行说明**：")
+                instructionLines.forEach { line -> appendLine("  - $line") }
+            }
+        } else {
+            appendLine("- **手动补充任务**：仅登记任务标题与负责人；执行前结合仓库现状补齐实现步骤，不读取或透出历史指令。")
+        }
+        if (item.isDone) {
+            appendLine("- **手机端进度**：已完成（仍需实际完成本任务并核对 `ACCEPTANCE.md` 验收项，不得跳过）")
+        } else {
+            appendLine("- **手机端进度**：未完成")
+        }
+        appendLine("- **验收条件（必须实际执行核对）**：")
+        item.acceptance.forEach { condition ->
+            appendLine("  - [ ] $condition")
+        }
+        appendLine()
+    }
+
+    if (profile.platformAcceptance.isNotEmpty()) {
+        appendLine("## 2.1 桌面端专项验收（适用于全部任务交付）")
+        profile.platformAcceptance.forEach { item ->
+            appendLine("- [ ] $item")
+        }
+        appendLine()
+    }
+
+    appendLine("## 3. 工期与节奏参考")
+    appendLine("- 任务编号以本清单 `T01` 起为准；前置依赖见各任务，依赖未完成时不得开始后续任务。")
+    appendLine("- 并行建议：最多 ${plan.lanes.coerceAtLeast(1)} 路；默认单会话按依赖顺序推进，只有依赖已满足、允许改动范围互斥、可独立测试且工具支持并行时才拆分并行。")
+    if (display.pendingUpdate) {
+        appendLine("- 当前分工变更预览：新增 ${plan.added} 项、受影响 ${plan.changed} 项、待移除 ${plan.removed} 项（尚未重新确认写入）。")
+    }
+    appendLine("- 验证命令参考：构建 `${profile.buildCommand}`；测试 `${profile.testCommand}`。")
+}
+
+private fun StringBuilder.appendDesignConstraintsSections(
+    visualBlueprint: VisualDesignBlueprint?,
+    dynamicDesign: DynamicPackDesign?,
+) {
+    if (dynamicDesign != null) {
+        val navigation = dynamicPackNavigation(dynamicDesign)
+        appendLine("## 1.1 动态界面设计稿页面与功能映射（已确认）")
+        appendLine("- **设计稿模式**：已采纳动态界面设计稿（共 ${dynamicDesign.draft.pages.size} 页）；结构化稿 `$PATH_DESIGN_DRAFT_JSON`，逐页规范 `$PATH_DESIGN_PAGES`，令牌 `$PATH_DESIGN_TOKENS`，截图验收 `$PATH_DESIGN_UI_REVIEW`。")
+        appendLine("- **实际导航（按当前平台与已导出 SVG 实际绘制）**：${sanitizeInlineText(navigation.style)}（导航 token：`${navigation.token}`）；${sanitizeInlineText(DYNAMIC_PACK_NAV_PRECEDENCE)}")
+        appendLine("- **真实选定布局模板与色板**：布局模板 ${sanitizeInlineText(dynamicPackLayoutTemplateText(dynamicDesign))}；色板 ${sanitizeInlineText(dynamicPackPaletteSelectionText(dynamicDesign))}（原始色号与六项语义角色解析色区分）。")
+        dynamicDesign.draft.pages.forEachIndexed { index, page ->
+            val pageTitle = sanitizeInlineText(page.title).ifBlank { "未命名页面" }
+            val layout = sanitizeInlineText(dynamicDesign.pageLayouts.getOrElse(index) { page.layout })
+            val pageNav = navigation.perPage.getOrNull(index) ?: dynamicPackPageNavigation(dynamicDesign, index)
+            val refs = dynamicPackPageFeatureIds(page)
+            val blocks = page.blocks.joinToString("；") { block ->
+                val blockTitle = sanitizeInlineText(block.title).ifBlank { "未命名块" }
+                "${block.type}「$blockTitle」"
+            }
+            appendLine("- 第 ${index + 1} 页「$pageTitle」（布局 `$layout`，实际导航 `${sanitizeInlineText(pageNav.label)}`，静态图 `${dynamicPackPageSvgPath(index)}`）：块 $blocks；功能映射：${if (refs.isEmpty()) "无" else formatDynamicPackFeatureRefs(refs, dynamicDesign.featureTitles)}")
+        }
+        appendLine("- 参考图与页面块中的示例内容仅为静态排版演示例子，不增加开发需求。")
+        appendLine()
+    } else if (visualBlueprint != null) {
+        val style = visualBlueprint.style
+        val skill = visualBlueprint.skill
+        appendLine("## 1.2 界面视觉方案约束（已确认）")
+        appendLine("- **设计稿优先**：已确认视觉方案「${sanitizeInlineText(style.name)}」（`${style.id}`，场景：${visualBlueprint.domain.label}）；设计 Skill「${sanitizeInlineText(skill.displayName)}」（`${sanitizeInlineText(skill.slug)}`）主导全局视觉，视觉预设只细化构图、密度与色彩倾向；与旧默认色板或布局冲突时以设计文件为准。")
+        appendLine("- **布局与色板规范**：${sanitizeInlineText(visualPresetRefinementLine(style, skill))}（覆盖默认布局骨架与配色方案）；背景 `${style.colors.background}`、表面 `${style.colors.surface}`/`${style.colors.surfaceAlt}`、主文 `${style.colors.textPrimary}`、强调 `${style.colors.accent}`、语义错误 `${style.colors.error}`；字体 ${sanitizeInlineText(visualFontSummary(style, skill))}。")
+        appendLine("- **配套设计文件**：令牌 `$PATH_DESIGN_TOKENS`、逐页面规范 `$PATH_DESIGN_PAGES`、静态参考 `$PATH_DESIGN_PREVIEW_SVG`、截图验收 `$PATH_DESIGN_UI_REVIEW`。")
+        appendLine("- 静态参考与示例内容仅为排版演示，不增加开发需求。")
+        appendLine()
+    }
+}
+
 private fun buildTasksDoc(
     projectName: String,
     ctx: AgentPackPlanContext,
     notes: PlanNotes,
     tasks: List<PackTask>,
     profile: PlatformProfile,
+    visualBlueprint: VisualDesignBlueprint? = null,
     dynamicDesign: DynamicPackDesign? = null,
 ): String = buildString {
     appendLine("# TASKS.md — $projectName 实现任务清单")
     appendLine()
     appendLine("本清单根据当前已确认的首版功能自动生成，按依赖顺序推进；每个任务均包含前置依赖与可验证验收条件。")
     appendLine()
+    if (profile.desktopSpec != null) {
+        appendLine("> 桌面端配置：目标系统 ${sanitizeInlineText(profile.desktopSpec.os)}；技术栈 ${sanitizeInlineText(profile.desktopSpec.stack)}；构建 `${profile.buildCommand}`；测试 `${profile.testCommand}`；交付安装产物 ${sanitizeInlineText(profile.desktopSpec.artifact)}。")
+        appendLine()
+    }
 
     val confirmedConstraints = listOf(
         "目标用户与场景" to notes.audience,
@@ -1535,11 +1905,16 @@ private fun buildAcceptanceDoc(
     networkMentioned: Boolean,
     visualBlueprint: VisualDesignBlueprint? = null,
     dynamicDesign: DynamicPackDesign? = null,
+    agentDisplay: AgentWorkDisplay? = null,
 ): String = buildString {
     appendLine("# ACCEPTANCE.md — $projectName 验收清单与交付核对")
     appendLine()
     appendLine("> 数据边界说明：$UNTRUSTED_DATA_NOTICE")
     appendLine()
+    if (profile.desktopSpec != null) {
+        appendLine("> 桌面端验收目标：${profile.displayName}；构建 `${profile.buildCommand}`；测试 `${profile.testCommand}`；交付安装产物 ${sanitizeInlineText(profile.desktopSpec.artifact)}。")
+        appendLine()
+    }
 
     appendLine("## 1. 首版功能逐项验收（已确认范围）")
     appendLine("> 下表验证要点为基于功能语义的推断建议（非硬性），具体以已保存草稿验收标准与实际业务交互为准。")
@@ -1552,6 +1927,36 @@ private fun buildAcceptanceDoc(
         )
     }
     appendLine()
+
+    if (agentDisplay != null) {
+        appendLine("## 1.1 按任务编号验收（唯一分工见 TASKS.md）")
+        if (agentDisplay.pendingUpdate) {
+            appendLine("> **待更新提示**：已保存任务与最新功能/计划不一致，尚未重新确认；以下为按最新功能生成的预览建议（保留现有负责人与依赖），确认更新前不得当作已确认进度。")
+        } else if (!agentDisplay.hasConfirmedTasks) {
+            appendLine("> 当前暂无已确认任务，以下按同一规则的本地默认方案列出执行与验收项。")
+        } else {
+            appendLine("> 以下任务编号、负责人、依赖与 `TASKS.md` 一致，继承已应用计划。")
+        }
+        appendLine("> **手机端任务勾选不代表验收通过**：以下每一项都必须实际执行、核对并留存结果，不能跳过实际开发验收。")
+        appendLine()
+        agentDisplay.tasks.forEach { item ->
+            val featureText = if (item.features.isEmpty()) "无" else item.features.joinToString("、")
+            val deps = if (item.dependencyNumbers.isEmpty()) "无" else item.dependencyNumbers.joinToString("、")
+            appendLine("### ${item.number}：${item.title}")
+            appendLine("- **负责人**：${item.assignee}")
+            appendLine("- **关联功能**：$featureText")
+            appendLine("- **前置依赖**：$deps")
+            if (item.blockerTitles.isNotEmpty()) {
+                appendLine("- **未完成前置**：${item.blockerTitles.joinToString("、")}（需先完成并复测）")
+            }
+            appendLine("- **允许范围**：${item.scope}")
+            appendLine("- **验收步骤（必须实际执行）**：")
+            item.acceptance.forEach { step ->
+                appendLine("  - [ ] $step")
+            }
+            appendLine()
+        }
+    }
 
     appendLine("## 2. 项目补充验收标准（已确认）")
     val acceptanceNote = sanitizeBlockText(notes.acceptance)
@@ -1608,6 +2013,12 @@ private fun buildAcceptanceDoc(
     appendLine("## 4. 工程质量与交付物核对")
     appendLine("- [ ] 编译构建通过：`${profile.buildCommand}`")
     appendLine("- [ ] 自动化测试通过：`${profile.testCommand}`")
+    if (profile.platformAcceptance.isNotEmpty()) {
+        appendLine("- [ ] 桌面端专项验收（主窗口 / 窗口缩放与 DPI / 键盘可达性 / 本地文件权限 / 安装启动交付）：")
+        profile.platformAcceptance.forEach { item ->
+            appendLine("  - [ ] $item")
+        }
+    }
     if (dynamicDesign != null) {
         val navigation = dynamicPackNavigation(dynamicDesign)
         val svgAndDraftPaths = dynamicPackDesignPaths(dynamicDesign.draft.pages.size)
@@ -1631,7 +2042,7 @@ private fun buildAcceptanceDoc(
     appendLine("## 5. 最终验收汇报模板（含「未实测」声明）")
     appendLine("```markdown")
     appendLine("### 验收总结")
-    appendLine("- 已验证通过：列出通过的 F 编号与对应构建/测试命令结果")
+    appendLine("- 已验证通过：列出通过的 F 编号、T 任务编号及对应验收项与构建/测试命令结果（手机端勾选不替代实际验收）")
     appendLine("- 交付产物路径：列出构建产物、日志与截图路径")
     appendLine("- 未实测项（如无则填「无」）：")
     appendLine("  - 项目/场景：说明未实测的具体功能或环境受限项")

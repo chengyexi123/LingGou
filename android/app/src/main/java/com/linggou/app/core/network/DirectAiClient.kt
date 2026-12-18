@@ -417,6 +417,32 @@ class DirectAiClient(private val context: Context) {
         )
     }
 
+    internal suspend fun optimizeAgentWork(
+        session: SessionState,
+        prompt: String,
+    ): Result<String> {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            return Result.failure(IllegalStateException("优化指令不能为空"))
+        }
+        if (!session.isAiConfigured) {
+            return Result.failure(IllegalStateException("未配置 AI 接口，无法优化 Agent 工作"))
+        }
+        return try {
+            val raw = callChatJson(session, session.aiModel, JsonPrimitive(cleanPrompt))
+            val text = raw?.trim().orEmpty()
+            if (text.isBlank()) {
+                Result.failure(IllegalStateException("AI 优化失败或返回为空"))
+            } else {
+                Result.success(text)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("AI 优化失败，请检查网络与接口配置"))
+        }
+    }
+
     internal suspend fun assistPlan(
         session: SessionState,
         req: PlanAssistRequest,
@@ -797,7 +823,7 @@ class DirectAiClient(private val context: Context) {
                         priority = "MVP",
                         assigneeType = "AGENT",
                         assigneeLabel = "Architect",
-                        agentBrief = "项目构想：${project.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 围绕「${project.name}」冻结数据 Schema、接口契约与错误码格式，将 .env 写入 .worktreeinclude，明确 Worker-A 与 Worker-B 互斥目录边界，禁止私改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO，无字段歧义后放行 Phase 1。",
+                        agentBrief = "项目构想：${project.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md\n[执行要求] 围绕「${project.name}」冻结数据 Schema、接口契约与错误码格式，明确 Worker-A 与 Worker-B 互斥目录边界，禁止私改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO，无字段歧义后放行 Phase 1。",
                     ),
                     PlannedTaskSeed(
                         title = "P1 并行切片 A：数据与核心服务",
@@ -839,7 +865,7 @@ class DirectAiClient(private val context: Context) {
                     priority = "MVP",
                     assigneeType = "AGENT",
                     assigneeLabel = "Architect",
-                    agentBrief = "项目构想：${project.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 围绕「${project.name}」及首版功能（$featureSummary）冻结数据 Schema、接口契约与错误码格式，将 .env 写入 .worktreeinclude，明确 Worker-A 与 Worker-B 互斥目录边界，禁止私改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO，覆盖首版功能字段且无歧义后放行 Phase 1。",
+                    agentBrief = "项目构想：${project.description}\n[模式] 主分支串行前置（先定契约再派发并行 Worker）\n[独占目录] docs/SPEC.md, DESIGN.md\n[执行要求] 围绕「${project.name}」及首版功能（$featureSummary）冻结数据 Schema、接口契约与错误码格式，明确 Worker-A 与 Worker-B 互斥目录边界，禁止私改公共 Lockfile。\n[验收标准] 输出完整 SPEC.md 与接口 DTO，覆盖首版功能字段且无歧义后放行 Phase 1。",
                 ),
                 PlannedTaskSeed(
                     title = fitTitle("P1 并行切片 A 数据服务：$featureSummary"),

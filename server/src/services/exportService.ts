@@ -62,6 +62,105 @@ function resolvePalette(project: ExportableProject): string[] {
   return ['#F25A1C', '#FDF9F4', '#1A1512', '#F6EFE7'];
 }
 
+const LG_WORK_BRIEF_PREFIX = 'LGWORK1:';
+
+interface ParsedWorkBrief {
+  isLgwork: boolean;
+  key?: string;
+  dependencies: string[];
+  scope?: string;
+  acceptance?: string;
+  instruction?: string;
+}
+
+function parseWorkBrief(brief: string | null): ParsedWorkBrief | null {
+  if (!brief || brief.trim().length === 0) {
+    return null;
+  }
+  const text = brief.trimStart();
+  if (!text.startsWith(LG_WORK_BRIEF_PREFIX)) {
+    return { isLgwork: false, dependencies: [] };
+  }
+  const firstLineEnd = text.indexOf('\n');
+  const firstLine = firstLineEnd >= 0 ? text.slice(0, firstLineEnd) : text;
+  for (const candidate of [firstLine, text]) {
+    const payload = candidate.slice(LG_WORK_BRIEF_PREFIX.length).trim();
+    if (!payload.startsWith('{')) continue;
+    try {
+      const parsed: unknown = JSON.parse(payload);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const record = parsed as Record<string, unknown>;
+      return {
+        isLgwork: true,
+        key: typeof record.key === 'string' && record.key.trim() ? record.key.trim() : undefined,
+        dependencies: toStringArray(record.dependencies),
+        scope: typeof record.scope === 'string' ? record.scope.trim() : undefined,
+        acceptance: typeof record.acceptance === 'string' ? record.acceptance.trim() : undefined,
+        instruction: typeof record.instruction === 'string' ? record.instruction.trim() : undefined,
+      };
+    } catch {
+      continue;
+    }
+  }
+  // 无法解析时也不回退输出原始 LGWORK1 元数据
+  return { isLgwork: true, dependencies: [] };
+}
+
+function renderAgentTaskLines(tasks: ExportableProject['tasks']): string {
+  const agentTasks = tasks.filter((t) => t.assigneeType === 'AGENT');
+  const parsedBriefs = agentTasks.map((t) => parseWorkBrief(t.agentBrief));
+  const taskNoById = new Map<number, string>();
+  const taskNoByKey = new Map<string, string>();
+  agentTasks.forEach((task, index) => {
+    const no = `T${String(index + 1).padStart(2, '0')}`;
+    taskNoById.set(task.id, no);
+    const key = parsedBriefs[index]?.key;
+    if (key) taskNoByKey.set(key, no);
+  });
+
+  const resolveDependency = (dep: string): string => {
+    const trimmed = dep.trim();
+    if (!trimmed) return '';
+    const byKey = taskNoByKey.get(trimmed);
+    if (byKey) return byKey;
+    if (/^\d+$/.test(trimmed)) {
+      const byId = taskNoById.get(Number(trimmed));
+      if (byId) return byId;
+    }
+    return trimmed;
+  };
+
+  return agentTasks
+    .map((task, index) => {
+      const no = `T${String(index + 1).padStart(2, '0')}`;
+      const parsed = parsedBriefs[index];
+      const status = task.isDone ? '[x]' : '[ ]';
+      const assignee = task.assigneeLabel?.trim() || '未分配';
+      const header = `- ${status} **${no} ${task.title}** — 负责人：\`${assignee}\` · 优先级：\`${task.priority}\``;
+
+      if (parsed?.isLgwork) {
+        const deps = parsed.dependencies.map(resolveDependency).filter((item) => item.length > 0);
+        const details = [`  - 前置：${deps.length > 0 ? deps.join('、') : '无'}`];
+        if (parsed.scope) details.push(`  - 范围：${parsed.scope}`);
+        if (parsed.acceptance) details.push(`  - 验收：${parsed.acceptance}`);
+        if (parsed.instruction) details.push(`  - 指令：${parsed.instruction}`);
+        return [header, ...details].join('\n');
+      }
+
+      const manualDep = task.dependsOnTaskId
+        ? ` · 前置：${taskNoById.get(task.dependsOnTaskId) ?? `Task #${task.dependsOnTaskId}`}`
+        : '';
+      const brief = task.agentBrief
+        ? `\n${task.agentBrief
+            .split('\n')
+            .map((line) => `  > ${line}`)
+            .join('\n')}`
+        : '';
+      return `${header}${manualDep}${brief}`;
+    })
+    .join('\n\n');
+}
+
 export function generateExportContent(
   project: ExportableProject,
   type: 'agents_md' | 'design_md' | 'skill_md' | 'color_kt' | 'css' | 'readme_md',
@@ -217,67 +316,34 @@ ${refs}
   }
 
   if (type === 'agents_md') {
-    const roles =
-      Array.isArray(project.agentRolesJson) &&
-      project.agentRolesJson.length > 0 &&
-      !project.agentRolesJson.includes('UI Agent')
-        ? project.agentRolesJson.map(String)
-        : ['Architect', 'Worker-A', 'Worker-B', 'Reviewer', 'Integrator'];
-
-    const agentTasks = project.tasks.filter((t) => t.assigneeType === 'AGENT');
-    const scopedAgentTasks = agentTasks.length > 0 ? agentTasks : project.tasks;
-    const taskLines = scopedAgentTasks
-      .map((t, i) => {
-        const dep = t.dependsOnTaskId ? ` (前置依赖 Task #${t.dependsOnTaskId})` : '';
-        const status = t.isDone ? '[x]' : '[ ]';
-        const brief = t.agentBrief
-          ? `\n${t.agentBrief
-              .split('\n')
-              .map((line) => `  > ${line}`)
-              .join('\n')}`
-          : '';
-        return `${i + 1}. ${status} **#${t.id} ${t.title}** — 角色：\`${t.assigneeLabel}\` · 优先级：\`${t.priority}\`${dep}${brief}`;
-      })
-      .join('\n\n');
+    const taskLines = renderAgentTaskLines(project.tasks);
 
     return {
       filename: 'AGENTS.md',
-      content: `# AGENTS.md — ${project.name} 多 Agent 工程编排手册
+      content: `# AGENTS.md — ${project.name}
 
-> 架构范式：Spec-First + Git Worktree 隔离并行 + 对抗式 Review + 单点 Integrator 合流
+> 由「灵构 (LingGou)」工作台生成
 > 协作模式：${project.collabMode === CollabMode.SOLO_AGENTS ? '单人多 Agent 协作' : '真人小组协作'} · 平台：${project.platform} · 工期：${project.durationTag}
 
 ${project.description || ''}
 
-## 1. 四阶段流水线与角色分工
+## 1. 协作方式
 
-\`\`\`text
-Phase 0 (Architect)  ──▶ 冻结 SPEC.md / DESIGN.md / 接口契约 / 文件所有权
-Phase 1 (Worker-A/B) ──▶ Git Worktree 隔离分支并行实现（互斥目录，零写冲突）
-Phase 2 (Reviewer)   ──▶ 全新干净上下文、只读对抗审查（对照契约与 UI 规范挑刺）
-Phase 3 (Integrator) ──▶ 顺序 Merge 分支、统一收口 Lockfile、全量构建与 E2E 冒烟
-\`\`\`
+- **默认单会话**：按任务队列顺序在同一会话中推进。
+- **条件并行**：仅当工具支持、前置任务已满足且各任务修改范围不交叉时，才并行执行。
+- **主 Agent 负责**：整合各任务改动、执行实际验收并复测，确认通过后再推进后续任务。
 
-${roles.map((r) => `- **${r}**`).join('\n')}
-
-## 2. Worktree 隔离与社区避坑红线
-
-- **并行启动命令**：\`claude --worktree wt-core-data\` / \`claude --worktree wt-ui-flow\`（或 \`git worktree add ../wt-a -b wt/a\`）
-- **配置传送门**：在根目录维护 \`.worktreeinclude\`（写入 \`.env\` 等未追踪本地配置），并在 \`.gitignore\` 忽略 \`.claude/worktrees/\`。
-- **互斥所有权**：并行 Worker 严禁触碰对方目录；**依赖变更与 Lockfile 仅允许由 \`Integrator\` 统一更新**。
-- **端口错开**：并行启动预览服务时显式指定独立端口（如 3001 / 3002），避免端口抢占。
-
-## 3. 视觉与参考约束
+## 2. 视觉与参考约束
 
 - **页面设计规范**：${effectiveSkill.name}（\`${effectiveSkill.slug}\`，${effectiveSkill.sourceRef}）
 - **配色灵感来源**：${paletteSourceText}（\`${accent}\` / \`${bg}\` / \`${ink}\` / \`${surfaceAlt}\`）
 - **布局骨架约束**：${layoutText}${project.layoutTemplate ? ` — ${project.layoutTemplate.summary}` : ''}
 - **情绪板参考**：${project.moodboard.map((m) => m.uiExample.title).join('、') || '默认规范'}
-- 执行要求：\`Worker-B\` 编码与 \`Reviewer\` 验收前必须先读取 \`DESIGN.md\` 与 \`SKILL.md\`，严禁自由发挥破坏视觉层级。
+- 执行要求：编码与验收前必须先读取 \`DESIGN.md\` 与 \`SKILL.md\`，严禁自由发挥破坏视觉层级。
 
-## 4. 任务队列与可执行 Subagent Brief
+## 3. 任务队列（可执行指令）
 
-${taskLines || '暂无任务，请在 App 中点击「AI 自动编排」生成。'}
+${taskLines || '暂无分工提示，请前往工作台生成。'}
 `,
     };
   }

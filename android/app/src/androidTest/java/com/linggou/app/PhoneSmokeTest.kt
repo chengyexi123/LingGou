@@ -108,6 +108,8 @@ class PhoneSmokeTest : Instrumentation() {
                 val fallbackTemplatePlan = repo.aiPlanTasks(fallbackTemplateId, replace = false).getOrThrow()
                 check(fallbackTemplatePlan.mode == "fallback" && fallbackTemplatePlan.project.tasks.size == 4)
 
+                runAgentWorkSmoke(store, repo)
+
                 val createdProject = repo.createProject(CreateProjectRequest("手机后端测试", description = brief)).getOrThrow()
                 val id = createdProject.id
                 check(createdProject.pageSkill?.slug == DesignSkillCatalog.MATERIAL_3_SLUG)

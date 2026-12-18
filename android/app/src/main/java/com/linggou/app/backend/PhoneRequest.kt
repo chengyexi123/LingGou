@@ -116,6 +116,20 @@ internal sealed interface PhoneRequest {
     }
 
     @Serializable
+    data class SyncAgentWork(
+        val projectId: Int,
+        val expected: List<ProjectTaskDto>,
+        val tasks: List<ProjectTaskDto>,
+    ) : PhoneRequest {
+        override suspend fun execute(service: PhoneService) = service.syncAgentWork(projectId, expected, tasks).reply()
+    }
+
+    @Serializable
+    data class OptimizeAgentWork(val prompt: String) : PhoneRequest {
+        override suspend fun execute(service: PhoneService) = service.optimizeAgentWork(prompt).reply()
+    }
+
+    @Serializable
     data class AiPlanTasks(val projectId: Int, val replace: Boolean) : PhoneRequest {
         override suspend fun execute(service: PhoneService) = service.aiPlanTasks(projectId, replace).reply()
     }

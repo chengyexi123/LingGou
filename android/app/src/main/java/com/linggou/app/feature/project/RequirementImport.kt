@@ -354,7 +354,9 @@ private const val MAX_DOCUMENT_PARSE_CHARS = 20_000
 private const val SECTION_SUFFIX_CHARS = "分析设计说明概述规划要求方案内容与及和报告"
 private val SECTION_KEYWORDS: List<Pair<ImportField, List<String>>> = listOf(
     ImportField.NAME to listOf("项目名称", "作品名称", "课题名称", "应用名称", "系统名称", "项目名", "作品名"),
-    ImportField.PLATFORM to listOf("开发平台", "技术平台", "目标平台", "运行平台", "平台"),
+    ImportField.PLATFORM to listOf(
+        "开发平台", "技术平台", "目标平台", "运行平台", "目标系统", "操作系统", "运行系统", "平台",
+    ),
     ImportField.BACKGROUND to listOf(
         "项目背景", "选题背景", "需求背景", "开发背景", "设计背景", "项目简介", "项目概述", "研究背景", "背景",
     ),
@@ -372,7 +374,9 @@ private val SECTION_KEYWORDS: List<Pair<ImportField, List<String>>> = listOf(
     ),
     ImportField.ACCEPTANCE to listOf("验收标准", "验收要求", "验收指标", "测试标准", "功能验收"),
     ImportField.TECH to listOf(
-        "技术要求", "技术方案", "技术选型", "技术栈", "技术约束", "技术实现", "开发环境", "开发技术", "运行环境",
+        "技术要求", "技术方案", "技术选型", "技术栈", "技术约束", "技术实现", "技术路线", "技术框架",
+        "开发环境", "开发技术", "开发技术栈", "开发语言", "开发工具", "编程语言", "编程环境", "软件环境",
+        "运行环境", "实现技术", "语言与框架", "框架与工具", "系统环境",
     ),
     ImportField.SCHEDULE to listOf(
         "进度安排", "进度计划", "时间安排", "计划进度", "开发计划", "项目进度", "实施计划", "工作进度", "里程碑",
@@ -557,7 +561,10 @@ private fun parseRequirementDocument(document: String): ParsedDocument {
     }
     val name = cleanProjectName(sectionText(ImportField.NAME))
         .ifBlank { extractTitleFromFreeLines(acc.freeLines) }
-    val platform = normalizePlatform(sectionText(ImportField.PLATFORM))
+    val rawPlatform = sectionText(ImportField.PLATFORM)
+    val platform = normalizePlatform(rawPlatform)
+    val rawTech = sectionText(ImportField.TECH)
+    val tech = if (platform == "DESKTOP") combineDesktopTech(rawPlatform, rawTech) else rawTech
     val unstructured = if (acc.hasStructuredSection) {
         ""
     } else {
@@ -575,7 +582,7 @@ private fun parseRequirementDocument(document: String): ParsedDocument {
         audience = sectionText(ImportField.AUDIENCE),
         flow = sectionText(ImportField.FLOW),
         acceptance = sectionText(ImportField.ACCEPTANCE),
-        tech = sectionText(ImportField.TECH),
+        tech = tech,
         schedule = sectionText(ImportField.SCHEDULE),
         risk = sectionText(ImportField.RISK),
         features = features,
@@ -735,16 +742,46 @@ private fun extractTitleFromFreeLines(lines: List<String>): String {
 }
 
 private val JAVA_PLATFORM_RE = Regex("""(?<![a-z])java(?!script)""")
+private val DESKTOP_PLATFORM_RE = Regex(
+    """桌面|desktop|javafx|wpf|winforms|windows\s+forms|winui|avalonia|pyside|pyqt|electron|tauri|swiftui|""" +
+        """(?<![a-z])gtk|(?<![a-z])mfc|(?<![a-z])win32|qt\s+for\s+python|compose\s+desktop|""" +
+        """windows\s*(?:桌面|客户端|client|应用|程序|软件)|macos?\s*(?:桌面|客户端|应用|程序)|linux\s*(?:桌面|客户端|应用|程序)|""" +
+        """(?:pc|电脑)\s*(?:桌面|客户端)""",
+    RegexOption.IGNORE_CASE,
+)
+private val BROWSER_PLATFORM_RE = Regex("""浏览器|browser""", RegexOption.IGNORE_CASE)
+private val WEB_PLATFORM_RE = Regex("""web|网页|网站|h5|前端|javascript|html""", RegexOption.IGNORE_CASE)
+private val BARE_DESKTOP_OS_RE = Regex(
+    """windows(?!phone|mobile)|win10|win11|win7|windows系统|macos|osx|macosx|(?<![a-z])mac(?![a-z])|linux|ubuntu|deepin|pc端|电脑端""",
+    RegexOption.IGNORE_CASE,
+)
 
 private fun normalizePlatform(raw: String): String {
     val text = raw.lowercase()
     if (text.isBlank()) return ""
-    val platform = when {
-        JAVA_PLATFORM_RE.containsMatchIn(text) -> "JAVA"
+    val compact = text.replace(Regex("""\s+"""), "")
+    return when {
         "android" in text || "安卓" in text -> "ANDROID"
-        "web" in text || "网页" in text || "浏览器" in text || "h5" in text || "前端" in text ||
-            "javascript" in text || "网站" in text -> "WEB"
-        else -> return ""
+        DESKTOP_PLATFORM_RE.containsMatchIn(text) -> "DESKTOP"
+        JAVA_PLATFORM_RE.containsMatchIn(text) -> "JAVA"
+        BROWSER_PLATFORM_RE.containsMatchIn(compact) || WEB_PLATFORM_RE.containsMatchIn(compact) -> "WEB"
+        BARE_DESKTOP_OS_RE.containsMatchIn(compact) -> "DESKTOP"
+        else -> ""
     }
-    return platform
+}
+
+/**
+ * 桌面端的“系统原文 + 技术原文”统一落到 PlanNotes.tech：
+ * 平台/系统原文置前，技术要求正文在后；若正文已包含同一原文则不重复追加。
+ */
+private fun combineDesktopTech(platformRaw: String, tech: String): String {
+    val systemText = platformRaw.trim()
+    val techText = tech.trim()
+    if (systemText.isEmpty()) return techText
+    if (techText.isEmpty()) return systemText
+    val systemKey = normalizeTextForCompare(systemText)
+    val techKey = normalizeTextForCompare(techText)
+    if (systemKey.isNotEmpty() && techKey.contains(systemKey)) return techText
+    if (techKey.length >= 4 && systemKey.contains(techKey)) return systemText
+    return "$systemText\n$techText"
 }

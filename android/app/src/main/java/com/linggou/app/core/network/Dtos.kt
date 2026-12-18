@@ -330,6 +330,12 @@ data class PatchTaskRequest(
 )
 
 @Serializable
+data class AgentWorkRequest(
+    val expected: List<ProjectTaskDto> = emptyList(),
+    val tasks: List<ProjectTaskDto> = emptyList(),
+)
+
+@Serializable
 data class AiPlanRequest(
     val replace: Boolean = false,
 )

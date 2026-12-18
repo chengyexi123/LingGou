@@ -54,6 +54,16 @@ internal fun neutralizeDesktopLayout(
                 "状态栏",
             ),
         )
+        "COMMAND_DOCK_STUDIO" -> layout.copy(
+            platform = DESKTOP_PLATFORM,
+            recommendedComponents = listOf(
+                "命令搜索框",
+                "可调分屏",
+                "悬浮工具栏",
+                "多标签工作区",
+                "状态栏",
+            ),
+        )
         else -> layout
     }
 }

@@ -1,11 +1,18 @@
 import { taskStats } from '../services/taskStats';
 import { Router } from 'express';
-import { AssigneeType, CollabMode, DurationTag, MemberRole, Platform, TaskPriority } from '@prisma/client';
+import { AssigneeType, CollabMode, DurationTag, MemberRole, Platform, Prisma, TaskPriority } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { AuthedRequest, fail, ok, requireAuth } from '../middleware/auth';
 import { extractAiConfigFromHeaders, planProjectTasks } from '../services/aiService';
 import { generateExportContent } from '../services/exportService';
+import {
+  AgentWorkError,
+  agentWorkRequestSchema,
+  collectDownstreamAutoTaskIds,
+  hasUnfinishedPrerequisite,
+  planAgentWorkSync,
+} from '../services/agentWork';
 import {
   DEFAULT_PAGE_SKILL_SLUG,
   formatPageSkill,
@@ -201,6 +208,15 @@ router.post('/', async (req: AuthedRequest, res) => {
     resolvedPageSkillId = defaultSkill?.id ?? null;
   }
 
+  let desktopLayoutId: number | null | undefined;
+  if (data.platform === Platform.DESKTOP) {
+    const preferredLayout = await prisma.layoutTemplate.findUnique({
+      where: { structureCode: 'DESKTOP_3PANE' },
+      select: { id: true },
+    });
+    desktopLayoutId = preferredLayout?.id ?? null;
+  }
+
   const created = await prisma.project.create({
     data: {
       name: data.name,
@@ -211,6 +227,7 @@ router.post('/', async (req: AuthedRequest, res) => {
       inviteCode: generateInviteCode(),
       ownerId: userId,
       themeId: data.themeId,
+      ...(desktopLayoutId !== undefined ? { layoutTemplateId: desktopLayoutId } : {}),
       pageSkillId: resolvedPageSkillId,
       agentRolesJson: DEFAULT_AGENT_ROLES,
       paletteOverrideJson: ['#F25A1C', '#FDF9F4', '#1A1512', '#F6EFE7'],
@@ -299,13 +316,11 @@ router.patch('/:id', async (req: AuthedRequest, res) => {
     },
   });
 
-  if (parsed.data.collabMode) {
-    const targetType =
-      parsed.data.collabMode === CollabMode.SOLO_AGENTS ? AssigneeType.AGENT : AssigneeType.HUMAN;
-    const existingCount = await prisma.projectTask.count({
-      where: { projectId, assigneeType: targetType },
+  if (parsed.data.collabMode === CollabMode.HUMAN_TEAM) {
+    const existingHumanCount = await prisma.projectTask.count({
+      where: { projectId, assigneeType: AssigneeType.HUMAN },
     });
-    if (existingCount === 0) {
+    if (existingHumanCount === 0) {
       const current = await prisma.project.findUnique({
         where: { id: projectId },
         include: {
@@ -313,7 +328,6 @@ router.patch('/:id', async (req: AuthedRequest, res) => {
             include: { user: { select: { id: true, nickname: true } } },
             orderBy: { joinedAt: 'asc' },
           },
-          moodboard: { include: { uiExample: { select: { title: true } } } },
         },
       });
       if (current) {
@@ -322,90 +336,40 @@ router.patch('/:id', async (req: AuthedRequest, res) => {
           _max: { sortOrder: true },
         });
         let sortCursor = (maxSort._max.sortOrder ?? 0) + 1;
-        const refs = current.moodboard.map((m) => m.uiExample.title).join('、') || '项目情绪板';
-        const roles =
-          Array.isArray(current.agentRolesJson) && current.agentRolesJson.length >= 5
-            ? current.agentRolesJson.map(String)
-            : DEFAULT_AGENT_ROLES;
-
-        const seedTasks =
-          parsed.data.collabMode === CollabMode.SOLO_AGENTS
-            ? [
-                {
-                  title: 'P0 冻结 Spec 契约与目录所有权',
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.AGENT,
-                  assigneeUserId: null,
-                  assigneeLabel: roles[0],
-                  agentBrief: `[模式] 主分支串行前置\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 冻结「${current.name}」接口契约与数据模型，明确 Worker-A 与 Worker-B 互斥目录。\n[验收标准] 输出 SPEC.md 与接口 DTO 定义。`,
-                },
-                {
-                  title: 'P1 并行切片 A：数据与核心服务',
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.AGENT,
-                  assigneeUserId: null,
-                  assigneeLabel: roles[1],
-                  agentBrief: `[Worktree] claude --worktree wt-core-data (分支 wt/core-data，端口 3001)\n[独占目录] server/src/ 与 core/data/\n[执行要求] 按 SPEC.md 契约实现核心业务接口、状态管理与离线兜底逻辑。\n[验收标准] 跑通编译与核心接口冒烟测试，提交至 wt/core-data。`,
-                },
-                {
-                  title: 'P1 并行切片 B：界面与交互动效',
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.AGENT,
-                  assigneeUserId: null,
-                  assigneeLabel: roles[2],
-                  agentBrief: `[Worktree] claude --worktree wt-ui-flow (分支 wt/ui-flow，端口 3002)\n[独占目录] feature/ 与 designsystem/\n[执行要求] 按 DESIGN.md 与情绪板（${refs}）在 ${current.platform} 端实现核心界面与交互。\n[验收标准] Debug 构建通过并截图自检，提交至 wt/ui-flow。`,
-                },
-                {
-                  title: 'P2 全新上下文对抗审查与挑刺',
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.AGENT,
-                  assigneeUserId: null,
-                  assigneeLabel: roles[3],
-                  agentBrief: `[模式] 开启全新无上下文只读会话（Read-Only）\n[审查范围] git diff main...wt/core-data 与 main...wt/ui-flow\n[执行要求] 对照 SPEC.md 和 DESIGN.md 核查字段错位、异常兜底与暗色对比度。\n[验收标准] 输出 P0/P1/P2 审查清单，无阻断缺陷后放行。`,
-                },
-                {
-                  title: 'P3 Worktree 合流、收口与 E2E',
-                  priority: TaskPriority.BONUS,
-                  assigneeType: AssigneeType.AGENT,
-                  assigneeUserId: null,
-                  assigneeLabel: roles[4],
-                  agentBrief: `[模式] 主仓库单点合流与依赖收口\n[执行要求] 顺序合并 wt/core-data 与 wt/ui-flow，统一收口 Lockfile，清理临时 worktree 并完成全量构建。\n[验收标准] 全量构建退出码 0，主链路实测无崩溃。`,
-                },
-              ]
-            : [
-                {
-                  title: `设计「${current.name}」数据结构与模块`,
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.HUMAN,
-                  assigneeUserId: current.members[0]?.user.id ?? null,
-                  assigneeLabel: current.members[0]?.user.nickname ?? '组长',
-                  agentBrief: null,
-                },
-                {
-                  title: `复刻情绪板核心 UI 页面 (${current.platform})`,
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.HUMAN,
-                  assigneeUserId: current.members[1]?.user.id ?? null,
-                  assigneeLabel: current.members[1]?.user.nickname ?? '待认领',
-                  agentBrief: null,
-                },
-                {
-                  title: '完成核心交互与前后端数据联调',
-                  priority: TaskPriority.MVP,
-                  assigneeType: AssigneeType.HUMAN,
-                  assigneeUserId: current.members[0]?.user.id ?? null,
-                  assigneeLabel: current.members[0]?.user.nickname ?? '组长',
-                  agentBrief: null,
-                },
-                {
-                  title: '整理答辩 PPT 截图与演示文档',
-                  priority: TaskPriority.BONUS,
-                  assigneeType: AssigneeType.HUMAN,
-                  assigneeUserId: current.members[1]?.user.id ?? null,
-                  assigneeLabel: current.members[1]?.user.nickname ?? '待认领',
-                  agentBrief: null,
-                },
-              ];
+        const seedTasks = [
+          {
+            title: `设计「${current.name}」数据结构与模块`,
+            priority: TaskPriority.MVP,
+            assigneeType: AssigneeType.HUMAN,
+            assigneeUserId: current.members[0]?.user.id ?? null,
+            assigneeLabel: current.members[0]?.user.nickname ?? '组长',
+            agentBrief: null,
+          },
+          {
+            title: `复刻情绪板核心 UI 页面 (${current.platform})`,
+            priority: TaskPriority.MVP,
+            assigneeType: AssigneeType.HUMAN,
+            assigneeUserId: current.members[1]?.user.id ?? null,
+            assigneeLabel: current.members[1]?.user.nickname ?? '待认领',
+            agentBrief: null,
+          },
+          {
+            title: '完成核心交互与前后端数据联调',
+            priority: TaskPriority.MVP,
+            assigneeType: AssigneeType.HUMAN,
+            assigneeUserId: current.members[0]?.user.id ?? null,
+            assigneeLabel: current.members[0]?.user.nickname ?? '组长',
+            agentBrief: null,
+          },
+          {
+            title: '整理答辩 PPT 截图与演示文档',
+            priority: TaskPriority.BONUS,
+            assigneeType: AssigneeType.HUMAN,
+            assigneeUserId: current.members[1]?.user.id ?? null,
+            assigneeLabel: current.members[1]?.user.nickname ?? '待认领',
+            agentBrief: null,
+          },
+        ];
 
         for (const t of seedTasks) {
           await prisma.projectTask.create({
@@ -423,6 +387,133 @@ router.patch('/:id', async (req: AuthedRequest, res) => {
         }
       }
     }
+  }
+
+  const full = await fetchFullProject(projectId);
+  return ok(res, full);
+});
+
+router.post('/:id/agent-work', async (req: AuthedRequest, res) => {
+  const projectId = Number(req.params.id);
+  if (!Number.isInteger(projectId)) return fail(res, 400, '无效项目 ID');
+
+  const member = await assertMembership(projectId, req.user!.userId);
+  if (!member) return fail(res, 403, '无权操作该项目');
+
+  const parsed = agentWorkRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return fail(res, 400, parsed.error.issues[0]?.message || '同步参数无效');
+  }
+
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id: projectId },
+          select: { collabMode: true },
+        });
+        if (!project) throw new AgentWorkError('项目不存在', 404, 'AGENT_WORK_NOT_FOUND');
+        if (project.collabMode !== CollabMode.SOLO_AGENTS) {
+          throw new AgentWorkError('仅 SOLO_AGENTS 模式支持多 Agent 同步', 400, 'AGENT_WORK_MODE');
+        }
+
+        const current = await tx.projectTask.findMany({
+          where: { projectId, assigneeType: AssigneeType.AGENT },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        });
+        const plan = planAgentWorkSync({
+          currentAgentTasks: current.map((task) => ({
+            id: task.id,
+            title: task.title,
+            priority: task.priority === TaskPriority.BONUS ? 'BONUS' : 'MVP',
+            isDone: task.isDone,
+            assigneeLabel: task.assigneeLabel,
+            agentBrief: task.agentBrief,
+            dependsOnTaskId: task.dependsOnTaskId,
+            sortOrder: task.sortOrder,
+          })),
+          expected: parsed.data.expected,
+          tasks: parsed.data.tasks,
+        });
+
+        if (plan.deleteTaskIds.length > 0) {
+          await tx.projectTask.deleteMany({
+            where: {
+              projectId,
+              assigneeType: AssigneeType.AGENT,
+              id: { in: plan.deleteTaskIds },
+            },
+          });
+        }
+
+        const keyToFinalId = new Map<string, number>();
+        for (const item of plan.desired) {
+          if (item.sourceId > 0) keyToFinalId.set(item.key, item.sourceId);
+        }
+        const createdIdBySourceId = new Map<number, number>();
+        for (const item of plan.desired) {
+          if (item.sourceId > 0) continue;
+          const created = await tx.projectTask.create({
+            data: {
+              projectId,
+              title: item.title,
+              priority: item.priority === 'BONUS' ? TaskPriority.BONUS : TaskPriority.MVP,
+              isDone: item.isDone,
+              assigneeType: AssigneeType.AGENT,
+              assigneeUserId: null,
+              assigneeLabel: item.assigneeLabel,
+              agentBrief: item.agentBrief,
+              dependsOnTaskId: null,
+              sortOrder: item.sortOrder,
+            },
+            select: { id: true },
+          });
+          createdIdBySourceId.set(item.sourceId, created.id);
+          keyToFinalId.set(item.key, created.id);
+        }
+
+        for (const item of plan.desired) {
+          const firstDependencyKey = item.dependencyKeys[0];
+          const dependencyId = firstDependencyKey
+            ? keyToFinalId.get(firstDependencyKey)
+            : undefined;
+          if (firstDependencyKey && dependencyId === undefined) {
+            throw new AgentWorkError('任务依赖无效', 400, 'AGENT_WORK_DEPENDENCY');
+          }
+          const data = {
+            title: item.title,
+            priority: item.priority === 'BONUS' ? TaskPriority.BONUS : TaskPriority.MVP,
+            isDone: item.isDone,
+            assigneeType: AssigneeType.AGENT,
+            assigneeUserId: null,
+            assigneeLabel: item.assigneeLabel,
+            agentBrief: item.agentBrief,
+            dependsOnTaskId: dependencyId ?? null,
+            sortOrder: item.sortOrder,
+          };
+          if (item.sourceId > 0) {
+            await tx.projectTask.updateMany({
+              where: { id: item.sourceId, projectId, assigneeType: AssigneeType.AGENT },
+              data,
+            });
+          } else {
+            const createdId = createdIdBySourceId.get(item.sourceId);
+            if (createdId === undefined) {
+              throw new AgentWorkError('任务创建失败', 500, 'AGENT_WORK_SAVE');
+            }
+            await tx.projectTask.updateMany({
+              where: { id: createdId, projectId, assigneeType: AssigneeType.AGENT },
+              data: { dependsOnTaskId: dependencyId ?? null },
+            });
+          }
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+  } catch (error) {
+    if (error instanceof AgentWorkError) return fail(res, error.status, error.message);
+    console.error('Agent work sync failed', error);
+    return fail(res, 500, '同步任务失败，请刷新后重试');
   }
 
   const full = await fetchFullProject(projectId);
@@ -531,10 +622,54 @@ router.patch('/:id/tasks/:taskId', async (req: AuthedRequest, res) => {
   const parsed = patchTaskSchema.safeParse(req.body);
   if (!parsed.success) return fail(res, 400, '更新参数无效');
 
-  await prisma.projectTask.updateMany({
-    where: { id: taskId, projectId },
-    data: parsed.data,
-  });
+  const outcome = await prisma.$transaction(
+    async (tx) => {
+      const projectTasks = await tx.projectTask.findMany({
+        where: { projectId },
+        select: {
+          id: true,
+          title: true,
+          priority: true,
+          isDone: true,
+          assigneeType: true,
+          assigneeLabel: true,
+          agentBrief: true,
+          dependsOnTaskId: true,
+          sortOrder: true,
+        },
+      });
+      const target = projectTasks.find((task) => task.id === taskId);
+      if (!target) return { missing: true, blocked: false };
+      if (parsed.data.isDone === true && hasUnfinishedPrerequisite(target, projectTasks)) {
+        return { missing: false, blocked: true };
+      }
+
+      const revertIds =
+        parsed.data.isDone === false && target.isDone
+          ? collectDownstreamAutoTaskIds(target.id, projectTasks)
+          : [];
+
+      await tx.projectTask.updateMany({
+        where: { id: taskId, projectId },
+        data: parsed.data,
+      });
+      if (revertIds.length > 0) {
+        await tx.projectTask.updateMany({
+          where: {
+            projectId,
+            assigneeType: AssigneeType.AGENT,
+            id: { in: revertIds },
+          },
+          data: { isDone: false },
+        });
+      }
+      return { missing: false, blocked: false };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
+
+  if (outcome.missing) return fail(res, 404, '任务不存在');
+  if (outcome.blocked) return fail(res, 400, '存在未完成的前置任务，不能标记为已完成');
 
   const full = await fetchFullProject(projectId);
   return ok(res, full);
