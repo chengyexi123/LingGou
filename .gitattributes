@@ -1,0 +1,13 @@
+# Normalize text files to LF in the repository and working tree.
+* text=auto eol=lf
+
+# Gradle wrapper: Unix script uses LF; Windows batch scripts use CRLF.
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets and archives.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.jar binary

@@ -1,0 +1,279 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Platform {
+  WEB
+  ANDROID
+  JAVA
+}
+
+enum UiCategory {
+  DASHBOARD
+  MOBILE_HOME
+  LOGIN
+  DESKTOP
+  FULL_KIT
+}
+
+enum SourceType {
+  CURATED
+  USER_UPLOAD
+}
+
+enum DurationTag {
+  SPRINT_3D
+  COURSE_2W
+  CAPSTONE
+}
+
+enum CollabMode {
+  HUMAN_TEAM
+  SOLO_AGENTS
+}
+
+enum MemberRole {
+  OWNER
+  MEMBER
+}
+
+enum TaskPriority {
+  MVP
+  BONUS
+}
+
+enum AssigneeType {
+  HUMAN
+  AGENT
+}
+
+enum PaletteSource {
+  HOK_POSTER
+  MASTER_PAINTING
+  USER_UPLOAD
+}
+
+model User {
+  id            Int                    @id @default(autoincrement())
+  account       String                 @unique @db.VarChar(100)
+  passwordHash  String                 @db.VarChar(255)
+  nickname      String                 @db.VarChar(50)
+  avatarColor   String                 @default("#F25A1C") @db.VarChar(16)
+  createdAt     DateTime               @default(now())
+
+  uploadedUis      UiExample[]
+  uploadedPalettes ColorPalette[]
+  createdSkills    PageSkill[]
+  ownedProjects    Project[]              @relation("ProjectOwner")
+  memberships   ProjectMember[]
+  moodboards    ProjectMoodboardItem[]
+  assignedTasks ProjectTask[]          @relation("TaskHumanAssignee")
+
+  @@map("users")
+}
+
+model UiExample {
+  id              Int                    @id @default(autoincrement())
+  title           String                 @db.VarChar(100)
+  platform        Platform
+  category        UiCategory
+  techStack       String                 @db.VarChar(80)
+  difficulty      Int                    @default(2)
+  coverImageUrl   String                 @db.VarChar(255)
+  aspectRatio     Float                  @default(0.75)
+  paletteJson     Json
+  aiBreakdownJson Json?
+  sourceType      SourceType             @default(CURATED)
+  uploaderId      Int?
+  createdAt       DateTime               @default(now())
+
+  uploader        User?                  @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  screens         UiExampleScreen[]
+  moodboardItems  ProjectMoodboardItem[]
+
+  @@index([platform, category])
+  @@map("ui_examples")
+}
+
+model UiExampleScreen {
+  id        Int       @id @default(autoincrement())
+  exampleId Int
+  imageUrl  String    @db.VarChar(255)
+  caption   String    @db.VarChar(100)
+  sortOrder Int       @default(0)
+
+  example   UiExample @relation(fields: [exampleId], references: [id], onDelete: Cascade)
+
+  @@index([exampleId, sortOrder])
+  @@map("ui_example_screens")
+}
+
+model ProjectTheme {
+  id                Int         @id @default(autoincrement())
+  title             String      @db.VarChar(100)
+  subtitle          String      @db.VarChar(160)
+  platform          Platform
+  durationTag       DurationTag
+  badge             String      @db.VarChar(32)
+  difficulty        Int         @default(2)
+  isAntiCliche      Boolean     @default(true)
+  highlightsJson    Json
+  pitfalls          String      @db.VarChar(255)
+  previewImagesJson Json
+  createdAt         DateTime    @default(now())
+
+  projects          Project[]
+
+  @@index([durationTag, platform])
+  @@map("project_themes")
+}
+
+model Project {
+  id                  Int                    @id @default(autoincrement())
+  name                String                 @db.VarChar(100)
+  description         String                 @default("") @db.VarChar(300)
+  platform            Platform
+  durationTag         DurationTag            @default(COURSE_2W)
+  collabMode          CollabMode             @default(SOLO_AGENTS)
+  inviteCode          String                 @unique @db.VarChar(12)
+  ownerId             Int
+  themeId             Int?
+  layoutTemplateId    Int?
+  pageSkillId         Int?
+  paletteName         String?                @db.VarChar(80)
+  agentRolesJson      Json
+  paletteOverrideJson Json?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  owner               User                   @relation("ProjectOwner", fields: [ownerId], references: [id])
+  theme               ProjectTheme?          @relation(fields: [themeId], references: [id], onDelete: SetNull)
+  layoutTemplate      LayoutTemplate?        @relation(fields: [layoutTemplateId], references: [id], onDelete: SetNull)
+  pageSkill           PageSkill?             @relation(fields: [pageSkillId], references: [id], onDelete: SetNull)
+  members             ProjectMember[]
+  moodboard           ProjectMoodboardItem[]
+  tasks               ProjectTask[]
+
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        Int        @id @default(autoincrement())
+  projectId Int
+  userId    Int
+  role      MemberRole @default(MEMBER)
+  joinedAt  DateTime   @default(now())
+
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@map("project_members")
+}
+
+model ProjectMoodboardItem {
+  id            Int       @id @default(autoincrement())
+  projectId     Int
+  uiExampleId   Int
+  addedByUserId Int
+  note          String    @default("") @db.VarChar(200)
+  createdAt     DateTime  @default(now())
+
+  project       Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uiExample     UiExample @relation(fields: [uiExampleId], references: [id], onDelete: Cascade)
+  addedBy       User      @relation(fields: [addedByUserId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, uiExampleId])
+  @@map("project_moodboard_items")
+}
+
+model ProjectTask {
+  id              Int          @id @default(autoincrement())
+  projectId       Int
+  title           String       @db.VarChar(120)
+  priority        TaskPriority @default(MVP)
+  isDone          Boolean      @default(false)
+  assigneeType    AssigneeType @default(AGENT)
+  assigneeUserId  Int?
+  assigneeLabel   String       @db.VarChar(50)
+  agentBrief      String?      @db.Text
+  dependsOnTaskId Int?
+  sortOrder       Int          @default(0)
+  createdAt       DateTime     @default(now())
+
+  project         Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assigneeUser    User?         @relation("TaskHumanAssignee", fields: [assigneeUserId], references: [id], onDelete: SetNull)
+  dependsOn       ProjectTask?  @relation("TaskDependency", fields: [dependsOnTaskId], references: [id], onDelete: SetNull)
+  dependents      ProjectTask[] @relation("TaskDependency")
+
+  @@index([projectId, sortOrder])
+  @@map("project_tasks")
+}
+
+model ColorPalette {
+  id             Int           @id @default(autoincrement())
+  name           String        @db.VarChar(80)
+  subtitle       String        @db.VarChar(120)
+  sourceCategory PaletteSource
+  artistOrHero   String        @db.VarChar(80)
+  artworkTitle   String        @db.VarChar(100)
+  coverImageUrl  String        @db.VarChar(255)
+  colorsJson     Json
+  ratiosJson     Json
+  moodTagsJson   Json
+  uploaderId     Int?
+  createdAt      DateTime      @default(now())
+
+  uploader       User?         @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+
+  @@index([sourceCategory])
+  @@map("color_palettes")
+}
+
+model LayoutTemplate {
+  id                        Int       @id @default(autoincrement())
+  name                      String    @db.VarChar(80)
+  platform                  Platform
+  structureCode             String    @unique @db.VarChar(40)
+  summary                   String    @db.VarChar(180)
+  bestFor                   String    @db.VarChar(100)
+  difficulty                Int       @default(2)
+  recommendedComponentsJson Json
+  createdAt                 DateTime  @default(now())
+
+  projects                  Project[]
+
+  @@index([platform])
+  @@map("layout_templates")
+}
+
+model PageSkill {
+  id               Int       @id @default(autoincrement())
+  slug             String    @unique @db.VarChar(80)
+  name             String    @db.VarChar(100)
+  platform         Platform
+  sourceRef        String    @db.VarChar(120)
+  sourceBadge      String    @default("社区精选") @db.VarChar(40)
+  targetUrl        String    @default("") @db.VarChar(500)
+  installCmd       String    @default("") @db.VarChar(300)
+  isFeatured       Boolean   @default(false)
+  summary          String    @db.VarChar(220)
+  triggersJson     Json
+  rulesJson        Json
+  antiPatternsJson Json
+  skillMarkdown    String    @db.Text
+  isCustom         Boolean   @default(false)
+  createdByUserId  Int?
+  createdAt        DateTime  @default(now())
+
+  creator          User?     @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  projects         Project[]
+
+  @@index([platform, isCustom])
+  @@map("page_skills")
+}

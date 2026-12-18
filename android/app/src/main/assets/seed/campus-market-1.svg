@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="500" viewBox="0 0 360 500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDF9F4"/>
+      <stop offset="100%" stop-color="#FCE7D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="360" height="500" rx="36" fill="url(#bg)"/>
+  <rect x="130" y="14" width="100" height="22" rx="11" fill="#1A1512"/>
+  <text x="28" y="72" font-family="sans-serif" font-size="22" font-weight="700" fill="#1A1512">Markdown 知识闪卡</text>
+  <text x="28" y="96" font-family="sans-serif" font-size="12" fill="#73665C">SM-2 遗忘曲线 · 剩余 14 张</text>
+  
+  <rect x="24" y="122" width="312" height="218" rx="26" fill="#FFFFFF"/>
+  <rect x="44" y="142" width="88" height="24" rx="12" fill="#FFE6D1"/>
+  <text x="58" y="158" font-family="sans-serif" font-size="11" font-weight="700" fill="#F25A1C">操作系统</text>
+  <text x="44" y="202" font-family="sans-serif" font-size="18" font-weight="700" fill="#1A1512">简述进程与线程的</text>
+  <text x="44" y="228" font-family="sans-serif" font-size="18" font-weight="700" fill="#1A1512">本质区别与资源分配</text>
+  <text x="44" y="310" font-family="sans-serif" font-size="12" fill="#73665C">轻触卡片翻转查看参考答案</text>
+  <rect x="24" y="356" width="96" height="44" rx="22" fill="#FFFFFF"/>
+  <rect x="132" y="356" width="96" height="44" rx="22" fill="#FFFFFF"/>
+  <rect x="240" y="356" width="96" height="44" rx="22" fill="#1A1512"/>
+  <text x="272" y="383" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">掌握</text>
+
+  <rect x="24" y="428" width="312" height="52" rx="26" fill="#FFFFFF" fill-opacity="0.88" stroke="#E8DFD5"/>
+  <circle cx="76" cy="454" r="14" fill="#F25A1C" fill-opacity="0.16"/>
+  <circle cx="76" cy="454" r="5" fill="#F25A1C"/>
+  <circle cx="148" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="212" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="284" cy="454" r="5" fill="#9C9CA3"/>
+</svg>

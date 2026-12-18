@@ -1,0 +1,94 @@
+# Environment files: ignore real secrets and local variants, keep the template.
+.env
+.env.*
+!.env.example
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+.vs/
+.eclipse/
+.settings/
+.project
+.classpath
+*.swp
+*.swo
+*~
+
+# Operating system metadata
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Android / Gradle caches and build output
+.gradle/
+.kotlin/
+build/
+local.properties
+captures/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+
+# Signing material and secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
+key.properties
+keystore.properties
+signing.properties
+
+# Node.js / TypeScript build output and dependencies
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Uploads: track only curated presets; ignore other runtime content.
+/server/uploads/*
+!/server/uploads/palettes/
+!/server/uploads/seed/
+/server/uploads/palettes/*
+!/server/uploads/palettes/*.jpg
+/server/uploads/seed/*
+!/server/uploads/seed/*.svg
+
+# Logs and local database files
+*.log
+logs/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Generated output, exported archives, and screen recordings
+output/
+*.zip
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.m4v
+*.wmv
+
+# Intentionally not ignored:
+# - lockfiles (package-lock.json, pnpm-lock.yaml, yarn.lock, gradle.lockfile)
+# - Gradle wrapper scripts and gradle/wrapper/gradle-wrapper.jar
+# - Gradle Kotlin DSL source and application source code
+# - Room exported schemas and Prisma migrations
+# - curated uploads under server/uploads/palettes/ and server/uploads/seed/
+# - documentation screenshots under docs/

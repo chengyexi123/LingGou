@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="500" viewBox="0 0 360 500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDF9F4"/>
+      <stop offset="100%" stop-color="#FCE7D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="360" height="500" rx="36" fill="url(#bg)"/>
+  <rect x="130" y="14" width="100" height="22" rx="11" fill="#1A1512"/>
+  <text x="28" y="72" font-family="sans-serif" font-size="22" font-weight="700" fill="#1A1512">自习室热力图</text>
+  <text x="28" y="96" font-family="sans-serif" font-size="12" fill="#73665C">第三教学楼 · 实时空座 68%</text>
+  
+  <rect x="24" y="114" width="312" height="178" rx="22" fill="#FFFFFF"/>
+  <rect x="40" y="130" width="280" height="146" rx="14" fill="#F6EFE7"/>
+  <rect x="56" y="146" width="52" height="52" rx="10" fill="#F25A1C" fill-opacity="0.85"/>
+  <rect x="118" y="146" width="52" height="52" rx="10" fill="#F25A1C" fill-opacity="0.45"/>
+  <rect x="180" y="146" width="52" height="52" rx="10" fill="#1A9E6F" fill-opacity="0.35"/>
+  <rect x="242" y="146" width="62" height="52" rx="10" fill="#1A9E6F" fill-opacity="0.22"/>
+  <rect x="56" y="208" width="84" height="52" rx="10" fill="#F25A1C" fill-opacity="0.65"/>
+  <rect x="150" y="208" width="154" height="52" rx="10" fill="#1A9E6F" fill-opacity="0.28"/>
+  <rect x="24" y="306" width="312" height="106" rx="22" fill="#FFFFFF"/>
+  <text x="42" y="336" font-family="sans-serif" font-size="14" font-weight="700" fill="#1A1512">图书馆四层 · 静默区</text>
+  <text x="42" y="358" font-family="sans-serif" font-size="12" fill="#73665C">剩余插座工位 24 / 80</text>
+  <rect x="42" y="372" width="110" height="26" rx="13" fill="#F25A1C"/>
+  <text x="66" y="389" font-family="sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">立即预约</text>
+
+  <rect x="24" y="428" width="312" height="52" rx="26" fill="#FFFFFF" fill-opacity="0.88" stroke="#E8DFD5"/>
+  <circle cx="76" cy="454" r="14" fill="#F25A1C" fill-opacity="0.16"/>
+  <circle cx="76" cy="454" r="5" fill="#F25A1C"/>
+  <circle cx="148" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="212" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="284" cy="454" r="5" fill="#9C9CA3"/>
+</svg>

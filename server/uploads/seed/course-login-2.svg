@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="500" viewBox="0 0 360 500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDF9F4"/>
+      <stop offset="100%" stop-color="#FCE7D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="360" height="500" rx="36" fill="url(#bg)"/>
+  <rect x="130" y="14" width="100" height="22" rx="11" fill="#1A1512"/>
+  <text x="28" y="72" font-family="sans-serif" font-size="22" font-weight="700" fill="#1A1512">今日课表</text>
+  <text x="28" y="96" font-family="sans-serif" font-size="12" fill="#73665C">周三 · 第 14 教学周</text>
+  
+  <rect x="24" y="118" width="312" height="84" rx="20" fill="#FFFFFF"/>
+  <rect x="40" y="134" width="6" height="52" rx="3" fill="#4F46E5"/>
+  <text x="60" y="156" font-family="sans-serif" font-size="15" font-weight="700" fill="#111827">移动应用开发</text>
+  <text x="60" y="178" font-family="sans-serif" font-size="12" fill="#6B7280">08:00 - 09:40 · 实验楼 B302</text>
+  <rect x="24" y="216" width="312" height="84" rx="20" fill="#FFFFFF"/>
+  <rect x="40" y="232" width="6" height="52" rx="3" fill="#10B981"/>
+  <text x="60" y="254" font-family="sans-serif" font-size="15" font-weight="700" fill="#111827">软件工程导论</text>
+  <text x="60" y="276" font-family="sans-serif" font-size="12" fill="#6B7280">14:00 - 15:40 · 二教 105</text>
+  <rect x="24" y="314" width="312" height="90" rx="20" fill="#FFFFFF"/>
+
+  <rect x="24" y="428" width="312" height="52" rx="26" fill="#FFFFFF" fill-opacity="0.88" stroke="#E8DFD5"/>
+  <circle cx="76" cy="454" r="14" fill="#4F46E5" fill-opacity="0.16"/>
+  <circle cx="76" cy="454" r="5" fill="#4F46E5"/>
+  <circle cx="148" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="212" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="284" cy="454" r="5" fill="#9C9CA3"/>
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="500" viewBox="0 0 360 500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDF9F4"/>
+      <stop offset="100%" stop-color="#FCE7D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="360" height="500" rx="36" fill="url(#bg)"/>
+  <rect x="130" y="14" width="100" height="22" rx="11" fill="#1A1512"/>
+  <text x="28" y="72" font-family="sans-serif" font-size="22" font-weight="700" fill="#1A1512">预约确认卡</text>
+  <text x="28" y="96" font-family="sans-serif" font-size="12" fill="#73665C">扫码签到保留 15 分钟</text>
+  
+  <rect x="24" y="114" width="312" height="298" rx="24" fill="#FFFFFF"/>
+  <circle cx="180" cy="196" r="46" fill="#E3F0EA"/>
+  <path d="M160 196 l14 14 l28 -30" stroke="#1A9E6F" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="112" y="272" font-family="sans-serif" font-size="20" font-weight="700" fill="#1A1512">座位预约成功</text>
+  <rect x="44" y="296" width="272" height="46" rx="12" fill="#F6EFE7"/>
+  <text x="62" y="324" font-family="sans-serif" font-size="13" fill="#73665C">图书馆 4F · B-14 号 · 14:00 - 18:00</text>
+  <rect x="44" y="356" width="272" height="40" rx="20" fill="#1A1512"/>
+  <text x="136" y="381" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">生成桌面组件</text>
+
+  <rect x="24" y="428" width="312" height="52" rx="26" fill="#FFFFFF" fill-opacity="0.88" stroke="#E8DFD5"/>
+  <circle cx="76" cy="454" r="14" fill="#1A9E6F" fill-opacity="0.16"/>
+  <circle cx="76" cy="454" r="5" fill="#1A9E6F"/>
+  <circle cx="148" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="212" cy="454" r="5" fill="#9C9CA3"/>
+  <circle cx="284" cy="454" r="5" fill="#9C9CA3"/>
+</svg>
