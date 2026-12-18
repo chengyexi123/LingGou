@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 
 private val PaletteSources = listOf(
     "全部" to null,
+    "潮流色卡" to "UI_TREND",
     "王者荣耀海报" to "HOK_POSTER",
     "世界名画" to "MASTER_PAINTING",
     "我的取色" to "USER_UPLOAD",
@@ -271,6 +272,7 @@ private fun PaletteMasterCard(
     onApplyToProject: () -> Unit,
 ) {
     val badgeLabel = when (palette.sourceCategory) {
+        "UI_TREND" -> "潮流色卡"
         "HOK_POSTER" -> "王者海报"
         "MASTER_PAINTING" -> "世界名画"
         else -> "我的取色"

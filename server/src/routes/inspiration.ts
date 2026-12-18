@@ -120,7 +120,15 @@ router.post('/palettes/upload', requireAuth, upload.single('image'), async (req:
       coverImageUrl: imageUrl,
       colorsJson: colors,
       ratiosJson: ratios,
-      moodTagsJson: [sourceCategory === PaletteSource.HOK_POSTER ? '王者海报' : sourceCategory === PaletteSource.MASTER_PAINTING ? '名画取色' : '相册提取'],
+      moodTagsJson: [
+        sourceCategory === PaletteSource.HOK_POSTER
+          ? '王者海报'
+          : sourceCategory === PaletteSource.MASTER_PAINTING
+            ? '名画取色'
+            : sourceCategory === PaletteSource.UI_TREND
+              ? '潮流色卡'
+              : '相册提取',
+      ],
       uploaderId: req.user!.userId,
     },
   });

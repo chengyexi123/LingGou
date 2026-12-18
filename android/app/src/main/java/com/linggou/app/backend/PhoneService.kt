@@ -6,7 +6,145 @@ import com.linggou.app.core.local.LocalExportEngine
 import com.linggou.app.core.local.LocalWorkspaceStore
 import com.linggou.app.core.local.SessionState
 import com.linggou.app.core.network.*
+import com.linggou.app.feature.project.isLegacyAgentTemplate
+import com.linggou.app.feature.project.workBlockers
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+
+private const val DESKTOP_PLATFORM = "DESKTOP"
+
+/**
+ * 仅当处于桌面端上下文时，将复用的桌面布局模板收敛为中性桌面说明，
+ * 保留 id、结构 code 与难度，不携带任何特定技术栈信息。
+ */
+internal fun neutralizeDesktopLayout(
+    layout: LayoutTemplateDto,
+    contextPlatform: String? = layout.platform,
+): LayoutTemplateDto {
+    if (contextPlatform?.equals(DESKTOP_PLATFORM, ignoreCase = true) != true) return layout
+    return when (layout.structureCode) {
+        "DESKTOP_3PANE" -> layout.copy(
+            name = "三栏工作台",
+            platform = DESKTOP_PLATFORM,
+            summary = "桌面端三栏式工作台布局：左侧导航、中间主工作区、右侧属性或详情面板，信息层级清晰。",
+            bestFor = "适合桌面端工具类、管理台、编辑器等需要同时浏览导航、内容与详情的工作场景。",
+            recommendedComponents = listOf(
+                "左侧导航栏",
+                "顶部工具栏",
+                "主工作区",
+                "右侧详情面板",
+                "分栏拖拽分隔条",
+                "状态栏",
+            ),
+        )
+        "SPLIT_API_STUDIO" -> layout.copy(
+            name = "分屏调试工作台",
+            platform = DESKTOP_PLATFORM,
+            summary = "桌面端左右分栏调试工作台布局：左侧配置与操作区域、右侧结果与数据展示区域，便于并排对照。",
+            bestFor = "适合桌面端接口调试、数据查看、日志分析等需要左右并排操作与结果反馈的工作场景。",
+            recommendedComponents = listOf(
+                "顶部工具栏",
+                "左侧配置面板",
+                "右侧结果面板",
+                "分栏拖拽分隔条",
+                "标签页切换",
+                "状态栏",
+            ),
+        )
+        else -> layout
+    }
+}
+
+private data class WorkBriefMeta(val key: String, val dependencies: List<String>)
+
+private fun isGeneratedWorkBrief(brief: String?): Boolean =
+    brief?.lineSequence()?.firstOrNull()?.trim()?.startsWith("LGWORK1:") == true
+
+private fun extractWorkBriefMeta(brief: String?): WorkBriefMeta? {
+    if (!isGeneratedWorkBrief(brief)) return null
+    val firstLine = brief?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+    val payload = firstLine.removePrefix("LGWORK1:").trim()
+    check(payload.isNotEmpty()) { "任务 agentBrief 的 LGWORK1 标记缺少 JSON" }
+    val obj = try {
+        Json.parseToJsonElement(payload).jsonObject
+    } catch (_: Exception) {
+        error("任务 agentBrief 的 LGWORK1 JSON 格式无效")
+    }
+    val key = (obj["key"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+    check(key.isNotEmpty()) { "任务 agentBrief 缺少有效的 key" }
+    val depsElement = obj["dependencies"]
+    check(depsElement is JsonArray) { "任务 agentBrief 的 dependencies 必须是字符串数组" }
+    val deps = depsElement.map { el ->
+        val prim = el as? JsonPrimitive
+        check(prim != null && prim.isString) { "任务 agentBrief 的 dependencies 必须是字符串数组" }
+        val dep = prim.content.trim()
+        check(dep.isNotEmpty()) { "同任务依赖 key 不能为空" }
+        dep
+    }
+    return WorkBriefMeta(key, deps)
+}
+
+private fun isSameAgentSnapshot(current: ProjectTaskDto, expected: ProjectTaskDto): Boolean =
+    current.id == expected.id &&
+        current.title == expected.title &&
+        current.priority == expected.priority &&
+        current.assigneeLabel == expected.assigneeLabel &&
+        current.isDone == expected.isDone &&
+        current.agentBrief == expected.agentBrief
+
+/** 手工任务：既不是本次生成的 LGWORK1 元数据任务，也不是可升级的历史五角色模板。 */
+private fun isManualAgentTask(task: ProjectTaskDto): Boolean =
+    !isGeneratedWorkBrief(task.agentBrief) && !isLegacyAgentTemplate(task)
+
+/**
+ * 从被撤销完成（或未完成）的任务出发，沿前置依赖递归清空下游生成任务的完成状态。
+ * 手动任务与独立分支不受影响。
+ */
+private fun rollbackDownstreamGeneratedTasks(
+    tasks: List<ProjectTaskDto>,
+    revokedIds: Set<Int>,
+    manualIds: Set<Int> = emptySet(),
+): List<ProjectTaskDto> {
+    if (revokedIds.isEmpty()) return tasks
+    val keyToTaskId = HashMap<String, Int>()
+    for (task in tasks) {
+        val meta = extractWorkBriefMeta(task.agentBrief) ?: continue
+        keyToTaskId[meta.key] = task.id
+    }
+    val dependents = HashMap<Int, MutableList<Int>>()
+    for (task in tasks) {
+        val depIds = buildSet {
+            task.dependsOnTaskId?.let { add(it) }
+            extractWorkBriefMeta(task.agentBrief)?.dependencies?.forEach { depKey ->
+                keyToTaskId[depKey]?.let { add(it) }
+            }
+        }
+        for (depId in depIds) dependents.getOrPut(depId) { mutableListOf() } += task.id
+    }
+    val byId = tasks.associateBy { it.id }
+    val cleared = HashSet<Int>()
+    val visited = HashSet<Int>(revokedIds)
+    val queue = ArrayDeque<Int>()
+    queue.addAll(revokedIds)
+    while (queue.isNotEmpty()) {
+        val id = queue.removeFirst()
+        for (dependentId in dependents[id].orEmpty()) {
+            if (!visited.add(dependentId)) continue
+            val dependent = byId[dependentId] ?: continue
+            if (dependent.id in manualIds || isManualAgentTask(dependent)) {
+                if (!dependent.isDone) queue.addLast(dependentId)
+                continue
+            }
+            if (dependent.isDone) cleared += dependentId
+            queue.addLast(dependentId)
+        }
+    }
+    if (cleared.isEmpty()) return tasks
+    return tasks.map { task -> if (task.id in cleared) task.copy(isDone = false) else task }
+}
 
 internal class PhoneService(
     private val localStore: LocalWorkspaceStore,
@@ -34,7 +172,7 @@ internal class PhoneService(
                     assigneeType = "AGENT",
                     assigneeUserId = null,
                     assigneeLabel = roles[0],
-                    agentBrief = "[模式] 主分支串行前置\n[独占目录] docs/SPEC.md, DESIGN.md, .worktreeinclude\n[执行要求] 冻结「${project.name}」接口契约与数据模型，明确 Worker-A 与 Worker-B 互斥目录。\n[验收标准] 输出 SPEC.md 与接口 DTO 定义。",
+                    agentBrief = "[模式] 主分支串行前置\n[独占目录] docs/SPEC.md, DESIGN.md\n[执行要求] 冻结「${project.name}」接口契约与数据模型，明确 Worker-A 与 Worker-B 互斥目录。\n[验收标准] 输出 SPEC.md 与接口 DTO 定义。",
                     sortOrder = sort++,
                 ),
                 ProjectTaskDto(
@@ -341,7 +479,12 @@ internal class PhoneService(
                 val newId = state.nextProjectId
                 val catalog = DesignSkillCatalog.resolveSkills(state.skills)
                 val defaultSkill = DesignSkillCatalog.defaultDesignSkill(catalog)
-                val defaultLayout = state.layouts.firstOrNull { it.platform == req.platform } ?: state.layouts.firstOrNull()
+                val defaultLayout = if (req.platform.equals(DESKTOP_PLATFORM, ignoreCase = true)) {
+                    state.layouts.firstOrNull { it.structureCode == "DESKTOP_3PANE" }
+                        ?.let { neutralizeDesktopLayout(it, req.platform) }
+                } else {
+                    state.layouts.firstOrNull { it.platform == req.platform } ?: state.layouts.firstOrNull()
+                }
                 val project = ProjectDetailDto(
                     id = newId,
                     name = req.name.trim(),
@@ -355,7 +498,7 @@ internal class PhoneService(
                     paletteName = "暗夜曜石 · 默认",
                     layoutTemplate = defaultLayout,
                     pageSkill = defaultSkill,
-                    agentRoles = listOf("Architect", "Worker-A", "Worker-B", "Reviewer", "Integrator"),
+                    agentRoles = emptyList(),
                     palette = listOf("#2ED39A", "#0E1013", "#F3F5F8", "#20242C"),
                     progress = 0,
                     members = listOf(ProjectMemberDto(1, session.nickname, "local@linggou.app", "#2ED39A", "OWNER")),
@@ -411,7 +554,11 @@ internal class PhoneService(
                     if (p.id == id) {
                         val nextMode = req.collabMode ?: p.collabMode
                         val targetType = if (nextMode == "SOLO_AGENTS") "AGENT" else "HUMAN"
-                        val nextTasks = if (req.collabMode != null && p.tasks.none { it.assigneeType == targetType }) {
+                        val nextTasks = if (
+                            req.collabMode != null &&
+                            nextMode != "SOLO_AGENTS" &&
+                            p.tasks.none { it.assigneeType == targetType }
+                        ) {
                             val startSort = (p.tasks.maxOfOrNull { it.sortOrder } ?: 0) + 1
                             val seeded = buildDefaultTasksForMode(p, nextMode, nextTaskId, startSort)
                             nextTaskId += seeded.size
@@ -425,7 +572,8 @@ internal class PhoneService(
                             agentRoles = req.agentRoles ?: p.agentRoles,
                             palette = req.palette ?: p.palette,
                             paletteName = req.paletteName ?: p.paletteName,
-                            layoutTemplate = if (req.layoutTemplateId != null) targetLayout else p.layoutTemplate,
+                            layoutTemplate = (if (req.layoutTemplateId != null) targetLayout else p.layoutTemplate)
+                                ?.let { neutralizeDesktopLayout(it, p.platform) },
                             pageSkill = if (req.pageSkillId != null) targetSkill else p.pageSkill,
                             tasks = nextTasks,
                             progress = computeProgress(nextTasks, nextMode),
@@ -549,8 +697,15 @@ internal class PhoneService(
                 var updatedProject: ProjectDetailDto? = null
                 val nextProjects = state.projects.map { p ->
                     if (p.id == projectId) {
-                        val tasks = p.tasks.map { t ->
+                        val currentTarget = p.tasks.firstOrNull { it.id == taskId }
+                        val patched = p.tasks.map { t ->
                             if (t.id == taskId) {
+                                if (req.isDone == true && !t.isDone) {
+                                    val blockers = workBlockers(t, p.tasks)
+                                    check(blockers.isEmpty()) {
+                                        "请先完成前置任务：${blockers.joinToString("、")}"
+                                    }
+                                }
                                 t.copy(
                                     isDone = req.isDone ?: t.isDone,
                                     title = req.title ?: t.title,
@@ -561,6 +716,11 @@ internal class PhoneService(
                             } else {
                                 t
                             }
+                        }
+                        val tasks = if (req.isDone == false && currentTarget?.isDone == true) {
+                            rollbackDownstreamGeneratedTasks(patched, setOf(taskId))
+                        } else {
+                            patched
                         }
                         val np = p.copy(tasks = tasks, progress = computeProgress(tasks, p.collabMode))
                         updatedProject = np
@@ -597,6 +757,160 @@ internal class PhoneService(
                 state.copy(projects = nextProjects) to resolved
             }
         }
+    }
+
+    suspend fun syncAgentWork(
+        projectId: Int,
+        expected: List<ProjectTaskDto>,
+        tasks: List<ProjectTaskDto>,
+    ): Result<ProjectDetailDto> {
+        return runCatching {
+            localStore.update(session.nickname) { state ->
+                val project = state.projects.firstOrNull { it.id == projectId } ?: error("项目不存在")
+                check(project.collabMode == "SOLO_AGENTS") { "仅单人多 Agent 模式允许同步 Agent 工作" }
+                check(expected.all { it.assigneeType == "AGENT" }) { "expected 仅允许包含 AGENT 任务" }
+                check(tasks.all { it.assigneeType == "AGENT" }) { "同步请求仅允许包含 AGENT 任务" }
+
+                val currentAgent = project.tasks.filter { it.assigneeType == "AGENT" }
+                val currentById = currentAgent.associateBy { it.id }
+                val expectedIds = expected.map { it.id }
+                check(expectedIds.size == expectedIds.toSet().size) { "任务列表已发生变化，请刷新后重试" }
+                check(expectedIds.toSet() == currentById.keys) { "任务列表已发生变化，请刷新后重试" }
+                for (item in expected) {
+                    val current = currentById[item.id] ?: error("任务列表已发生变化，请刷新后重试")
+                    check(isSameAgentSnapshot(current, item)) { "任务列表已发生变化，请刷新后重试" }
+                }
+
+                val proposedIds = tasks.map { it.id }
+                check(proposedIds.all { it != 0 }) { "任务 id 无效" }
+                check(proposedIds.size == proposedIds.toSet().size) { "任务 id 不能重复" }
+                val proposedExistingIds = tasks.filter { it.id > 0 }.map { it.id }
+                check(proposedExistingIds.all { currentById.containsKey(it) }) {
+                    "原任务 id 不属于当前项目的 AGENT 任务"
+                }
+                val keptIds = proposedExistingIds.toSet()
+                for (old in currentAgent) {
+                    if (old.id !in keptIds) {
+                        check(isGeneratedWorkBrief(old.agentBrief) || isLegacyAgentTemplate(old)) {
+                            "手工任务「${old.title}」受保护，不能删除"
+                        }
+                    }
+                }
+
+                var nextTaskId = state.nextTaskId
+                val idMap = HashMap<Int, Int>()
+                val allocated = tasks.mapIndexed { index, raw ->
+                    val finalId = if (raw.id < 0) {
+                        val createdId = nextTaskId++
+                        idMap[raw.id] = createdId
+                        createdId
+                    } else {
+                        idMap[raw.id] = raw.id
+                        raw.id
+                    }
+                    Triple(index, raw, finalId)
+                }
+
+                val builtTasks = allocated.map { (index, raw, finalId) ->
+                    val existing = currentById[finalId]
+                    val existingManual = existing != null && isManualAgentTask(existing)
+                    val cleanTitle = raw.title.trim()
+                    check(cleanTitle.isNotEmpty()) { "任务标题不能为空" }
+                    val proposedBrief = raw.agentBrief?.takeIf { it.isNotBlank() }
+                    val brief = when {
+                        existingManual -> existing?.agentBrief
+                        else -> proposedBrief ?: existing?.agentBrief
+                    }
+                    val resolvedIsDone = when {
+                        existingManual -> existing?.isDone ?: false
+                        // 生成任务仅允许被核心引擎按受影响范围回退（raw.isDone=false），绝不从 false 自动勾成完成。
+                        else -> existing?.isDone == true && raw.isDone
+                    }
+                    val resolvedLabel = when {
+                        existingManual -> existing?.assigneeLabel ?: raw.assigneeLabel
+                        // 支持给原有项目更换分工；raw 未指定分工时保留现有指派。
+                        else -> raw.assigneeLabel.ifBlank { existing?.assigneeLabel ?: "Agent" }
+                    }
+                    ProjectTaskDto(
+                        id = finalId,
+                        title = if (existingManual) existing?.title ?: cleanTitle else cleanTitle,
+                        priority = if (existingManual) {
+                            existing?.priority ?: "MVP"
+                        } else {
+                            raw.priority.trim().ifBlank { "MVP" }
+                        },
+                        isDone = resolvedIsDone,
+                        assigneeType = "AGENT",
+                        assigneeUserId = existing?.assigneeUserId,
+                        assigneeLabel = resolvedLabel,
+                        agentBrief = brief,
+                        dependsOnTaskId = null,
+                        sortOrder = index,
+                    )
+                }
+
+                val preservedTasks = project.tasks.filter { it.assigneeType != "AGENT" }
+                val finalIdSet = preservedTasks.map { it.id }.toSet() + builtTasks.map { it.id }
+                val resolvedTasks = allocated.mapIndexed { idx, (_, raw, finalId) ->
+                    val existing = currentById[finalId]
+                    val existingManual = existing != null && isManualAgentTask(existing)
+                    val rawDep = if (existingManual) existing?.dependsOnTaskId else raw.dependsOnTaskId
+                    val resolvedDep = rawDep?.let { idMap[it] ?: it }
+                    if (resolvedDep != null) {
+                        check(resolvedDep != finalId) { "任务不能依赖自身" }
+                        check(resolvedDep in finalIdSet) { "前置依赖任务不存在" }
+                    }
+                    builtTasks[idx].copy(dependsOnTaskId = resolvedDep)
+                }
+
+                val metaByKey = LinkedHashMap<String, WorkBriefMeta>()
+                for (task in resolvedTasks) {
+                    val meta = extractWorkBriefMeta(task.agentBrief) ?: continue
+                    check(!metaByKey.containsKey(meta.key)) { "任务依赖 key 重复：${meta.key}" }
+                    metaByKey[meta.key] = meta
+                }
+                for (meta in metaByKey.values) {
+                    for (dep in meta.dependencies) {
+                        check(metaByKey.containsKey(dep)) { "任务依赖不存在：$dep" }
+                    }
+                }
+                val visitState = HashMap<String, Int>()
+                fun visit(key: String) {
+                    when (visitState[key]) {
+                        1 -> error("任务依赖存在循环：$key")
+                        2 -> return
+                    }
+                    visitState[key] = 1
+                    for (dep in metaByKey[key]?.dependencies.orEmpty()) visit(dep)
+                    visitState[key] = 2
+                }
+                for (key in metaByKey.keys) visit(key)
+
+                val manualIds = allocated.mapNotNull { (_, _, finalId) ->
+                    val existing = currentById[finalId]
+                    if (existing != null && isManualAgentTask(existing)) finalId else null
+                }.toSet()
+
+                // 前置被撤销（raw.isDone=false）或需求变更退回时，递归清空传递依赖它的自动任务完成状态。
+                val combinedTasks = preservedTasks + resolvedTasks
+                val incompleteIds = combinedTasks.filter { !it.isDone }.map { it.id }.toSet()
+                val nextTasks = rollbackDownstreamGeneratedTasks(combinedTasks, incompleteIds, manualIds)
+                val np = project.copy(
+                    tasks = nextTasks,
+                    progress = computeProgress(nextTasks, project.collabMode),
+                )
+                val catalog = DesignSkillCatalog.resolveSkills(state.skills)
+                val resolved = DesignSkillCatalog.applyDefaultIfUnset(np, catalog)
+                state.copy(
+                    projects = state.projects.map { if (it.id == projectId) resolved else it },
+                    nextTaskId = nextTaskId,
+                ) to resolved
+            }
+        }
+    }
+
+    suspend fun optimizeAgentWork(prompt: String): Result<String> {
+        return directAi.optimizeAgentWork(session, prompt)
     }
 
     suspend fun aiPlanTasks(projectId: Int, replace: Boolean = false): Result<AiPlanResponseDto> {
@@ -716,7 +1030,25 @@ internal class PhoneService(
     suspend fun fetchLayouts(platform: String?): Result<List<LayoutTemplateDto>> {
         return runCatching {
             val db = localStore.read(session.nickname)
-            db.layouts.filter { platform == null || it.platform.equals(platform, ignoreCase = true) }
+            val seedLayouts = com.linggou.app.core.local.LocalSeedData.createInitialState(session.nickname).layouts
+            val seedByCode = seedLayouts.associateBy { it.structureCode }
+            val refreshedDb = db.layouts.map { existing ->
+                seedByCode[existing.structureCode]?.copy(id = existing.id) ?: existing
+            }
+            val existingCodes = refreshedDb.mapTo(HashSet()) { it.structureCode }
+            val mergedLayouts = (refreshedDb + seedLayouts.filterNot { it.structureCode in existingCodes })
+                .sortedBy { it.id }
+            if (platform.equals(DESKTOP_PLATFORM, ignoreCase = true)) {
+                mergedLayouts
+                    .filter {
+                        it.structureCode == "DESKTOP_3PANE" ||
+                            it.structureCode == "SPLIT_API_STUDIO" ||
+                            it.structureCode == "COMMAND_DOCK_STUDIO"
+                    }
+                    .map { neutralizeDesktopLayout(it, platform) }
+            } else {
+                mergedLayouts.filter { platform == null || it.platform.equals(platform, ignoreCase = true) }
+            }
         }
     }
 

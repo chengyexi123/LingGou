@@ -426,6 +426,66 @@ private fun DrawScope.drawWireframe(
             drawRoundRect(muted, Offset(w * 0.58f, 18f), Size(w * 0.36f, 14f), CornerRadius(6f, 6f))
             drawRoundRect(ink.copy(alpha = 0.9f), Offset(w * 0.58f, 44f), Size(w * 0.38f, h * 0.54f), CornerRadius(12f, 12f))
         }
+        "TIMELINE_STACK" -> {
+            val railX = w * 0.11f
+            drawRoundRect(muted, Offset(railX - 2f, 8f), Size(4f, h - 16f), CornerRadius(2f, 2f))
+            drawCircle(accent, radius = 9f, center = Offset(railX, h * 0.18f))
+            drawCircle(secondary, radius = 7f, center = Offset(railX, h * 0.52f))
+            drawCircle(ink.copy(alpha = 0.5f), radius = 7f, center = Offset(railX, h * 0.84f))
+            drawRoundRect(whiteCard, Offset(w * 0.20f, 0f), Size(w * 0.80f, h * 0.32f), r)
+            drawRoundRect(accent, Offset(w * 0.24f, 12f), Size(w * 0.24f, 12f), CornerRadius(6f, 6f))
+            drawRoundRect(whiteCard, Offset(w * 0.20f, h * 0.37f), Size(w * 0.80f, h * 0.28f), r)
+            drawRoundRect(muted, Offset(w * 0.24f, h * 0.46f), Size(w * 0.44f, 10f), CornerRadius(5f, 5f))
+            drawRoundRect(whiteCard.copy(alpha = 0.78f), Offset(w * 0.20f, h * 0.70f), Size(w * 0.80f, h * 0.30f), r)
+        }
+        "GLASS_HERO_HUB" -> {
+            drawRoundRect(ink.copy(alpha = 0.82f), Offset.Zero, Size(w, h), r)
+            drawCircle(accent.copy(alpha = 0.55f), radius = h * 0.36f, center = Offset(w * 0.78f, h * 0.28f))
+            drawRoundRect(Color.White.copy(alpha = 0.20f), Offset(14f, 14f), Size(w * 0.56f, h * 0.56f), r)
+            drawCircle(accent, radius = 22f, center = Offset(w * 0.28f, h * 0.40f))
+            drawRoundRect(Color.White.copy(alpha = 0.24f), Offset(w * 0.62f, 14f), Size(w * 0.34f, h * 0.26f), CornerRadius(14f, 14f))
+            drawRoundRect(Color.White.copy(alpha = 0.18f), Offset(w * 0.62f, h * 0.44f), Size(w * 0.34f, h * 0.26f), CornerRadius(14f, 14f))
+            drawRoundRect(Color.White.copy(alpha = 0.26f), Offset(14f, h * 0.76f), Size(w - 28f, h * 0.18f), CornerRadius(24f, 24f))
+        }
+        "COMPARE_MATRIX" -> {
+            drawRoundRect(ink, Offset(w * 0.18f, 0f), Size(w * 0.28f, 18f), CornerRadius(9f, 9f))
+            drawRoundRect(accent, Offset(w * 0.54f, 0f), Size(w * 0.28f, 18f), CornerRadius(9f, 9f))
+            drawRoundRect(whiteCard, Offset(0f, 26f), Size(w * 0.47f, h - 26f), r)
+            drawRoundRect(whiteCard, Offset(w * 0.53f, 26f), Size(w * 0.47f, h - 26f), r)
+            drawRoundRect(accent.copy(alpha = 0.85f), Offset(w * 0.50f - 2f, 22f), Size(4f, h - 18f), CornerRadius(2f, 2f))
+            drawCircle(accent, radius = 10f, center = Offset(w * 0.50f, h * 0.58f))
+            drawRoundRect(secondary, Offset(12f, 40f), Size(w * 0.47f - 24f, h * 0.34f), CornerRadius(10f, 10f))
+            drawRoundRect(accent.copy(alpha = 0.25f), Offset(w * 0.53f + 12f, 40f), Size(w * 0.47f - 24f, h * 0.34f), CornerRadius(10f, 10f))
+        }
+        "AI_COPILOT_WORKSPACE" -> {
+            drawRoundRect(ink, Offset(0f, 0f), Size(w * 0.11f, h), r)
+            drawRoundRect(whiteCard, Offset(w * 0.14f, 0f), Size(w * 0.54f, h * 0.30f), r)
+            drawRoundRect(whiteCard, Offset(w * 0.14f, h * 0.36f), Size(w * 0.54f, h * 0.64f), r)
+            drawRoundRect(accent.copy(alpha = 0.28f), Offset(w * 0.18f, h * 0.50f), Size(w * 0.46f, h * 0.36f), CornerRadius(10f, 10f))
+            drawRoundRect(ink.copy(alpha = 0.90f), Offset(w * 0.71f, 0f), Size(w * 0.29f, h), r)
+            drawCircle(accent, radius = 13f, center = Offset(w * 0.855f, h * 0.24f))
+            drawRoundRect(Color.White.copy(alpha = 0.18f), Offset(w * 0.75f, h * 0.44f), Size(w * 0.21f, h * 0.26f), CornerRadius(10f, 10f))
+            drawRoundRect(accent, Offset(w * 0.75f, h * 0.78f), Size(w * 0.21f, h * 0.14f), CornerRadius(12f, 12f))
+        }
+        "EDITORIAL_MAGAZINE" -> {
+            drawRoundRect(whiteCard, Offset(0f, 0f), Size(w * 0.58f, h * 0.64f), r)
+            drawRoundRect(accent.copy(alpha = 0.85f), Offset(12f, 12f), Size(w * 0.58f - 24f, h * 0.38f), CornerRadius(12f, 12f))
+            drawRoundRect(whiteCard, Offset(w * 0.62f, 0f), Size(w * 0.38f, h * 0.30f), r)
+            drawRoundRect(ink, Offset(w * 0.62f, h * 0.34f), Size(w * 0.38f, h * 0.30f), r)
+            drawRoundRect(whiteCard, Offset(0f, h * 0.70f), Size(w * 0.31f, h * 0.30f), r)
+            drawRoundRect(whiteCard, Offset(w * 0.345f, h * 0.70f), Size(w * 0.31f, h * 0.30f), r)
+            drawRoundRect(whiteCard, Offset(w * 0.69f, h * 0.70f), Size(w * 0.31f, h * 0.30f), r)
+        }
+        "COMMAND_DOCK_STUDIO" -> {
+            drawRoundRect(ink, Offset(w * 0.16f, 0f), Size(w * 0.68f, h * 0.20f), CornerRadius(20f, 20f))
+            drawRoundRect(accent, Offset(w * 0.20f, h * 0.06f), Size(w * 0.16f, h * 0.08f), CornerRadius(6f, 6f))
+            drawRoundRect(whiteCard, Offset(0f, h * 0.26f), Size(w * 0.48f, h * 0.50f), r)
+            drawRoundRect(whiteCard, Offset(w * 0.52f, h * 0.26f), Size(w * 0.48f, h * 0.50f), r)
+            drawRoundRect(ink.copy(alpha = 0.88f), Offset(w * 0.22f, h * 0.82f), Size(w * 0.56f, h * 0.18f), CornerRadius(24f, 24f))
+            drawCircle(accent, radius = 8f, center = Offset(w * 0.38f, h * 0.91f))
+            drawCircle(Color.White.copy(alpha = 0.65f), radius = 6f, center = Offset(w * 0.50f, h * 0.91f))
+            drawCircle(Color.White.copy(alpha = 0.65f), radius = 6f, center = Offset(w * 0.62f, h * 0.91f))
+        }
         else -> { // SPLIT_API_STUDIO
             drawRoundRect(whiteCard, Offset(0f, 0f), Size(w, h * 0.20f), r)
             drawRoundRect(accent, Offset(w * 0.80f, 6f), Size(w * 0.17f, h * 0.20f - 12f), CornerRadius(10f, 10f))

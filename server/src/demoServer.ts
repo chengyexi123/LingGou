@@ -11,6 +11,14 @@ import { AuthedRequest, fail, ok, requireAuth, signToken } from './middleware/au
 import { AiBreakdownResult, analyzeUiExample, planProjectTasks, remixThemes } from './services/aiService';
 import { ExportableProject, generateExportContent } from './services/exportService';
 import {
+  AgentWorkError,
+  AgentWorkSyncPlan,
+  agentWorkRequestSchema,
+  collectDownstreamAutoTaskIds,
+  hasUnfinishedPrerequisite,
+  planAgentWorkSync,
+} from './services/agentWork';
+import {
   BUILTIN_DESIGN_SYSTEM_SKILLS,
   DEFAULT_PAGE_SKILL_SLUG,
   PageSkillRecordLike,
@@ -252,8 +260,16 @@ const palettes: MemPalette[] = [
   { id: 13, name: '百里守约 · 朱雀志', subtitle: '赤焰朱雀纹配玄铁暗底与鎏金狙击准星，燃感极强', sourceCategory: PaletteSource.HOK_POSTER, artistOrHero: '王者荣耀 · 百里守约', artworkTitle: '朱雀志皮肤海报', coverImageUrl: '/uploads/palettes/hok-bailishouyue.jpg', colors: ['#D9381E', '#1A1A1F', '#F4A236', '#F5F3EE'], ratios: [38, 30, 18, 14], moodTags: ['朱雀炽焰', '硬朗凌厉'] },
   { id: 14, name: '铠 · 曙光守护者', subtitle: '翠绿圣光之刃配暗钢铠甲与琥珀金纹，极具科技圣殿感', sourceCategory: PaletteSource.HOK_POSTER, artistOrHero: '王者荣耀 · 铠', artworkTitle: '曙光守护者海报', coverImageUrl: '/uploads/palettes/hok-kai.jpg', colors: ['#1B7F6B', '#14191F', '#E2B857', '#EEF6F3'], ratios: [36, 30, 20, 14], moodTags: ['圣光翡翠', '冷峻科技'] },
   { id: 15, name: '安琪拉 · 时之奇旅', subtitle: '二次元漫画格莓粉、晴蓝与明黄撞色，年轻明快', sourceCategory: PaletteSource.HOK_POSTER, artistOrHero: '王者荣耀 · 安琪拉', artworkTitle: '时之奇旅设计海报', coverImageUrl: '/uploads/palettes/hok-anqila.jpg', colors: ['#E84A7F', '#2D6CDF', '#FFD166', '#FAF7FB'], ratios: [36, 28, 20, 16], moodTags: ['二次元漫感', '高饱撞色'] },
+  { id: 16, name: '安琪拉 · 颠倒童话·魔镜', subtitle: '荣耀典藏暗黑童话：毒苹果绯红、乌木暗褐与星芒香槟金华丽反差', sourceCategory: PaletteSource.HOK_POSTER, artistOrHero: '王者荣耀 · 安琪拉 (荣耀典藏)', artworkTitle: '颠倒童话·魔镜 荣耀典藏海报', coverImageUrl: '/uploads/palettes/hok-anqila-diancang.jpg', colors: ['#C8282D', '#261F24', '#F3C87B', '#FAF4EC'], ratios: [36, 26, 20, 18], moodTags: ['荣耀典藏', '暗黑童话', '绯红鎏金'] },
+  { id: 17, name: '晴海暖阳 · 治愈油画', subtitle: '深海群青配暖阳奶油底与晴空金点缀，柔和护眼、松弛治愈', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 油画治愈', artworkTitle: '晴海暖阳 UI 色卡', coverImageUrl: '/uploads/palettes/trend-seaside.jpg', colors: ['#184D97', '#F6E9D3', '#1A2942', '#F6D081'], ratios: [36, 30, 16, 18], moodTags: ['油画治愈', '低饱和', '记录/生活'] },
+  { id: 18, name: '雾紫莫兰迪 · 高级灰', subtitle: '雾感灰紫与暖石米白柔和过渡，低刺激耐看，笔记与作品集首选', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 莫兰迪灰', artworkTitle: '雾紫莫兰迪 UI 色卡', coverImageUrl: '/uploads/palettes/trend-morandi.jpg', colors: ['#72749A', '#F7F3EE', '#2A2B38', '#D9D2CC'], ratios: [36, 32, 16, 16], moodTags: ['莫兰迪', '高级灰', '笔记/作品集'] },
+  { id: 19, name: '纸墨编辑 · 复古报刊', subtitle: '牛皮暖纸底配炭墨正文、钢青灰与朱红焦点，阅读和知识库质感拉满', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 纸墨复古', artworkTitle: '纸墨编辑 UI 色卡', coverImageUrl: '/uploads/palettes/trend-editorial.jpg', colors: ['#E85A4F', '#F4ECE4', '#2E2E2E', '#567C8D'], ratios: [30, 34, 20, 16], moodTags: ['复古纸墨', '杂志排版', '阅读/知识库'] },
+  { id: 20, name: '冰蓝智控 · AI 伴随', subtitle: '通透冰蓝浅灰画布配冷静钴蓝与克制告警红，SaaS 与 AI 工作台标配', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 冰蓝 SaaS', artworkTitle: '冰蓝智控 UI 色卡', coverImageUrl: '/uploads/palettes/trend-aib2b.jpg', colors: ['#2F6BFF', '#EDF3FA', '#182234', '#E5484D'], ratios: [36, 34, 18, 12], moodTags: ['冰蓝SaaS', 'AI工作台', '清晰专业'] },
+  { id: 21, name: '暗夜冰青 · 极客终端', subtitle: '深石板暗底搭霓虹冰青高光与科技靛蓝，开发工具与数据大屏利器', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 暗夜科技', artworkTitle: '暗夜冰青 UI 色卡', coverImageUrl: '/uploads/palettes/trend-cybercyan.jpg', colors: ['#3E62AD', '#161B24', '#E6EEF8', '#70F3FF'], ratios: [34, 32, 18, 16], moodTags: ['暗黑科技', '冰青高光', '开发/大屏'] },
+  { id: 22, name: '奶油黄蓝 · 轻甜马卡龙', subtitle: '粉雾晴蓝配柔奶油黄与干净米白卡片，打卡学习与校园轻工具超讨喜', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 马卡龙撞色', artworkTitle: '奶油黄蓝 UI 色卡', coverImageUrl: '/uploads/palettes/trend-macaron.jpg', colors: ['#5DA9D6', '#FFFDF7', '#2F3A4A', '#F4DC84'], ratios: [34, 30, 16, 20], moodTags: ['马卡龙', '轻快校园', '打卡/学习'] },
+  { id: 23, name: '曜石极简 · 黑白高级', subtitle: '纯黑炭灰与雪花白只靠字阶与留白拉开层次，智能家居与极简工具范本', sourceCategory: PaletteSource.UI_TREND, artistOrHero: '潮流色卡 · 极简黑白', artworkTitle: '曜石极简 UI 色卡', coverImageUrl: '/uploads/palettes/trend-mono.jpg', colors: ['#111318', '#F5F6F8', '#1C1F26', '#D9DEE7'], ratios: [32, 36, 18, 14], moodTags: ['极简黑白', '苹果质感', '工具/家居'] },
 ];
-let nextPaletteId = 16;
+let nextPaletteId = 100;
 
 const layouts = [
   { id: 1, name: 'Bento 便当盒栅格', platform: Platform.ANDROID, structureCode: 'BENTO_GRID', summary: '顶部状态卡 + 不等宽圆角模块拼贴，信息密度高且秩序井然', bestFor: '个人工作台 / 校园服务首页 / 状态总览', difficulty: 2, recommendedComponents: ['Jetpack Compose', 'Column/Row Weight', '26dp PorcelainCard'] },
@@ -264,6 +280,12 @@ const layouts = [
   { id: 6, name: '居中沉浸闪卡流', platform: Platform.WEB, structureCode: 'CENTER_FLASHCARD', summary: '极简无侧栏专注画布，中央大圆角翻转卡片 + 底部三态反馈按钮', bestFor: '背单词 / Markdown 闪卡 / 答题刷题', difficulty: 1, recommendedComponents: ['React / Vite', 'CSS 3D Transform', 'IndexedDB'] },
   { id: 7, name: '经典三栏桌面工作台', platform: Platform.JAVA, structureCode: 'DESKTOP_3PANE', summary: '左分类树 + 中列表流 + 右侧详尽编辑预览区，生产力软件标配', bestFor: 'JavaFX 代码笔记 / 离线知识库', difficulty: 2, recommendedComponents: ['JavaFX 21', 'SplitPane', 'FlatLaf'] },
   { id: 8, name: '左右分栏接口调试台', platform: Platform.JAVA, structureCode: 'SPLIT_API_STUDIO', summary: '顶部 URL 请求栏 + 下半区请求体/响应 JSON 左右双栏对照', bestFor: 'API 调试工具 / SQL 客户端 / 算法演示器', difficulty: 3, recommendedComponents: ['JavaFX / Spring Boot', 'RichTextFX', 'OkHttp'] },
+  { id: 9, name: '时间轴堆叠卡片流', platform: Platform.ANDROID, structureCode: 'TIMELINE_STACK', summary: '左侧竖向时间节点轴 + 可展开堆叠任务卡片，进度与清单一眼看清', bestFor: '学习打卡 / 课设排期 / 习惯与日程追踪', difficulty: 1, recommendedComponents: ['Jetpack Compose', 'LazyColumn Timeline', 'AnimatedVisibility'] },
+  { id: 10, name: '氛围感毛玻璃总控', platform: Platform.ANDROID, structureCode: 'GLASS_HERO_HUB', summary: '全屏渐变氛围底图 + 半透明毛玻璃指标卡与快捷圆钮，视觉高级不杂乱', bestFor: '专注计时 / 智能宿舍 / 音乐与天气控制中心', difficulty: 2, recommendedComponents: ['Haze Backdrop', 'GlassSurfaceCard', 'CircularDial'] },
+  { id: 11, name: '双栏对比与滑块评测', platform: Platform.ANDROID, structureCode: 'COMPARE_MATRIX', summary: '顶部对象切换 + 左右双栏参数对照与前后滑块，决策展示极直观', bestFor: '方案对比 / 选课租房评测 / 滤镜修图对比', difficulty: 2, recommendedComponents: ['TwoColumnMatrix', 'BeforeAfterSlider', 'AnimatedContent'] },
+  { id: 12, name: '主画布 + AI 伴随助手栏', platform: Platform.WEB, structureCode: 'AI_COPILOT_WORKSPACE', summary: '左窄图标导航 + 中央趋势图与 KPI 画布 + 右侧常驻 AI 伴随洞察与一键操作', bestFor: 'AI 编程助手 / 数据分析平台 / 智能教学工作台', difficulty: 2, recommendedComponents: ['React / Vue 3', 'Resizable Split', 'AI Co-Pilot Drawer'] },
+  { id: 13, name: '杂志式非对称封面流', platform: Platform.WEB, structureCode: 'EDITORIAL_MAGAZINE', summary: '超大主角视觉卡 + 非对称副卡栅格与横向封面流，兼具阅读感与展示力', bestFor: '摄影作品集 / 校园媒体 / 模板与灵感社区', difficulty: 2, recommendedComponents: ['CSS Grid Asymmetric', 'Sticky Header', 'CoverFlow Carousel'] },
+  { id: 14, name: '命令面板 + 可调分屏', platform: Platform.JAVA, structureCode: 'COMMAND_DOCK_STUDIO', summary: '顶部 Ctrl+K 命令搜索条 + 可拖拽分屏画布 + 底部悬浮快捷工具 Dock', bestFor: '本地效率工具 / 桌面 AI 终端 / 开发者插件台', difficulty: 3, recommendedComponents: ['JavaFX 21', 'CommandPalette Popup', 'Floating Dock'] },
 ];
 
 const pageSkills: PageSkillRecordLike[] = BUILTIN_DESIGN_SYSTEM_SKILLS.map((seed, index) => ({
@@ -307,6 +329,8 @@ interface MemProject {
   moodboard: Array<{ id: number; uiExampleId: number; addedByUserId: number; note: string }>;
   tasks: Array<{ id: number; title: string; priority: TaskPriority; isDone: boolean; assigneeType: AssigneeType; assigneeUserId: number | null; assigneeLabel: string; agentBrief: string | null; dependsOnTaskId: number | null; sortOrder: number }>;
 }
+
+type MemTask = MemProject['tasks'][number];
 
 const projects: MemProject[] = [
   {
@@ -564,6 +588,17 @@ app.post('/api/v1/inspiration/palettes/upload', requireAuth, uploadPalette.singl
 
 app.get('/api/v1/inspiration/layouts', (req, res) => {
   const platform = String(req.query.platform || '').toUpperCase();
+  if (platform === Platform.DESKTOP) {
+    return ok(
+      res,
+      layouts.filter(
+        (l) =>
+          l.structureCode === 'DESKTOP_3PANE' ||
+          l.structureCode === 'SPLIT_API_STUDIO' ||
+          l.structureCode === 'COMMAND_DOCK_STUDIO',
+      ),
+    );
+  }
   return ok(res, platform ? layouts.filter((l) => l.platform === platform) : layouts);
 });
 
@@ -630,6 +665,10 @@ app.post('/api/v1/projects', requireAuth, (req: AuthedRequest, res) => {
       : requestedSkillId === null
         ? null
         : defaultSkill?.id ?? null;
+  const desktopLayout =
+    req.body?.platform === Platform.DESKTOP
+      ? layouts.find((l) => l.structureCode === 'DESKTOP_3PANE')
+      : undefined;
   const p: MemProject = {
     id: nextProjectId++,
     name: String(req.body?.name || '').trim() || '新建项目',
@@ -640,7 +679,8 @@ app.post('/api/v1/projects', requireAuth, (req: AuthedRequest, res) => {
     inviteCode: `LG${Math.floor(1000 + Math.random() * 9000)}`,
     ownerId: req.user!.userId,
     themeId: req.body?.themeId ?? null,
-    layoutTemplateId: 1,
+    layoutTemplateId:
+      req.body?.platform === Platform.DESKTOP ? desktopLayout?.id ?? null : 1,
     pageSkillId,
     paletteName: '落日炽橙 · 默认',
     agentRoles: ['UI Agent', 'Backend Agent', 'AI Agent', 'QA Agent'],
@@ -675,25 +715,18 @@ app.patch('/api/v1/projects/:id', requireAuth, (req, res) => {
   if (req.body?.name) p.name = String(req.body.name);
   if (req.body?.collabMode) {
     p.collabMode = req.body.collabMode;
-    const targetType = p.collabMode === CollabMode.SOLO_AGENTS ? AssigneeType.AGENT : AssigneeType.HUMAN;
-    if (!p.tasks.some((t) => t.assigneeType === targetType)) {
+    if (
+      p.collabMode === CollabMode.HUMAN_TEAM &&
+      !p.tasks.some((t) => t.assigneeType === AssigneeType.HUMAN)
+    ) {
       const m0 = users.find((u) => u.id === p.memberIds[0]?.userId);
       const m1 = users.find((u) => u.id === p.memberIds[1]?.userId);
-      const roles = p.agentRoles.length >= 4 ? p.agentRoles : ['Architect', 'Worker-A', 'Worker-B', 'Reviewer', 'Integrator'];
-      const seeded =
-        p.collabMode === CollabMode.SOLO_AGENTS
-          ? [
-              { title: 'P0 冻结 Spec 契约与目录所有权', priority: TaskPriority.MVP, assigneeType: AssigneeType.AGENT, assigneeUserId: null, assigneeLabel: roles[0], agentBrief: `作为 ${roles[0]}，冻结「${p.name}」接口契约与模块边界。` },
-              { title: 'P1 并行切片 A：数据与核心服务', priority: TaskPriority.MVP, assigneeType: AssigneeType.AGENT, assigneeUserId: null, assigneeLabel: roles[1], agentBrief: `作为 ${roles[1]}，实现核心数据模型与后端接口。` },
-              { title: 'P1 并行切片 B：界面与交互动效', priority: TaskPriority.MVP, assigneeType: AssigneeType.AGENT, assigneeUserId: null, assigneeLabel: roles[2], agentBrief: `作为 ${roles[2]}，按情绪板实现 ${p.platform} 端主界面与动效。` },
-              { title: 'P2 全新上下文对抗审查与挑刺', priority: TaskPriority.MVP, assigneeType: AssigneeType.AGENT, assigneeUserId: null, assigneeLabel: roles[3], agentBrief: `作为 ${roles[3]}，进行只读代码审查并输出问题清单。` },
-            ]
-          : [
-              { title: `设计「${p.name}」数据结构与模块`, priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m0?.id ?? null, assigneeLabel: m0?.nickname ?? '组长', agentBrief: null },
-              { title: `复刻情绪板核心 UI 页面 (${p.platform})`, priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m1?.id ?? null, assigneeLabel: m1?.nickname ?? '待认领', agentBrief: null },
-              { title: '完成核心交互与前后端数据联调', priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m0?.id ?? null, assigneeLabel: m0?.nickname ?? '组长', agentBrief: null },
-              { title: '整理答辩 PPT 截图与演示文档', priority: TaskPriority.BONUS, assigneeType: AssigneeType.HUMAN, assigneeUserId: m1?.id ?? null, assigneeLabel: m1?.nickname ?? '待认领', agentBrief: null },
-            ];
+      const seeded = [
+        { title: `设计「${p.name}」数据结构与模块`, priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m0?.id ?? null, assigneeLabel: m0?.nickname ?? '组长', agentBrief: null },
+        { title: `复刻情绪板核心 UI 页面 (${p.platform})`, priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m1?.id ?? null, assigneeLabel: m1?.nickname ?? '待认领', agentBrief: null },
+        { title: '完成核心交互与前后端数据联调', priority: TaskPriority.MVP, assigneeType: AssigneeType.HUMAN, assigneeUserId: m0?.id ?? null, assigneeLabel: m0?.nickname ?? '组长', agentBrief: null },
+        { title: '整理答辩 PPT 截图与演示文档', priority: TaskPriority.BONUS, assigneeType: AssigneeType.HUMAN, assigneeUserId: m1?.id ?? null, assigneeLabel: m1?.nickname ?? '待认领', agentBrief: null },
+      ];
       for (const s of seeded) {
         p.tasks.push({
           id: nextTaskId++,
@@ -719,6 +752,94 @@ app.patch('/api/v1/projects/:id', requireAuth, (req, res) => {
     }
     p.pageSkillId = req.body.pageSkillId;
   }
+  return ok(res, serializeProject(p));
+});
+
+app.post('/api/v1/projects/:id/agent-work', requireAuth, (req: AuthedRequest, res) => {
+  const p = projects.find((x) => x.id === Number(req.params.id));
+  if (!p) return fail(res, 404, '项目不存在');
+  if (!p.memberIds.some((m) => m.userId === req.user!.userId)) {
+    return fail(res, 403, '无权操作该项目');
+  }
+  if (p.collabMode !== CollabMode.SOLO_AGENTS) {
+    return fail(res, 400, '仅 SOLO_AGENTS 模式支持多 Agent 同步');
+  }
+  const parsed = agentWorkRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return fail(res, 400, parsed.error.issues[0]?.message || '同步参数无效');
+  }
+
+  const currentAgentTasks = p.tasks
+    .filter((task) => task.assigneeType === AssigneeType.AGENT)
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      priority: task.priority === TaskPriority.BONUS ? ('BONUS' as const) : ('MVP' as const),
+      isDone: task.isDone,
+      assigneeLabel: task.assigneeLabel,
+      agentBrief: task.agentBrief,
+      dependsOnTaskId: task.dependsOnTaskId,
+      sortOrder: task.sortOrder,
+    }));
+
+  let plan: AgentWorkSyncPlan;
+  try {
+    plan = planAgentWorkSync({
+      currentAgentTasks,
+      expected: parsed.data.expected,
+      tasks: parsed.data.tasks,
+    });
+  } catch (error) {
+    if (error instanceof AgentWorkError) return fail(res, error.status, error.message);
+    console.error('Agent work sync failed', error);
+    return fail(res, 500, '同步任务失败，请刷新后重试');
+  }
+
+  const keyToFinalId = new Map<string, number>();
+  for (const item of plan.desired) {
+    if (item.sourceId > 0) keyToFinalId.set(item.key, item.sourceId);
+  }
+  const createdIds = new Map<number, number>();
+  for (const item of plan.desired) {
+    if (item.sourceId < 0) {
+      const id = nextTaskId++;
+      createdIds.set(item.sourceId, id);
+      keyToFinalId.set(item.key, id);
+    }
+  }
+
+  const deleteSet = new Set(plan.deleteTaskIds);
+  const updatedById = new Map<number, MemTask>();
+  const createdTasks: MemTask[] = [];
+  for (const item of plan.desired) {
+    const firstDependencyKey = item.dependencyKeys[0];
+    const dependencyId = firstDependencyKey ? keyToFinalId.get(firstDependencyKey) : undefined;
+    const base = {
+      title: item.title,
+      priority: item.priority === 'BONUS' ? TaskPriority.BONUS : TaskPriority.MVP,
+      isDone: item.isDone,
+      assigneeType: AssigneeType.AGENT,
+      assigneeUserId: null as number | null,
+      assigneeLabel: item.assigneeLabel,
+      agentBrief: item.agentBrief,
+      dependsOnTaskId: dependencyId ?? null,
+      sortOrder: item.sortOrder,
+    };
+    if (item.sourceId > 0) {
+      const existing = p.tasks.find((task) => task.id === item.sourceId);
+      if (existing) updatedById.set(item.sourceId, { ...existing, ...base });
+      continue;
+    }
+    const newId = createdIds.get(item.sourceId);
+    if (newId !== undefined) createdTasks.push({ id: newId, ...base });
+  }
+
+  p.tasks = p.tasks
+    .filter((task) => !deleteSet.has(task.id))
+    .map((task) => updatedById.get(task.id) ?? task)
+    .concat(createdTasks)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+
   return ok(res, serializeProject(p));
 });
 
@@ -750,13 +871,30 @@ app.post('/api/v1/projects/:id/tasks', requireAuth, (req, res) => {
   return ok(res, serializeProject(p));
 });
 
-app.patch('/api/v1/projects/:id/tasks/:taskId', requireAuth, (req, res) => {
+app.patch('/api/v1/projects/:id/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
   const p = projects.find((x) => x.id === Number(req.params.id));
-  const t = p?.tasks.find((x) => x.id === Number(req.params.taskId));
-  if (!p || !t) return fail(res, 404, '任务不存在');
+  if (!p) return fail(res, 404, '项目不存在');
+  if (!p.memberIds.some((m) => m.userId === req.user!.userId)) {
+    return fail(res, 403, '无权操作该项目');
+  }
+  const t = p.tasks.find((x) => x.id === Number(req.params.taskId));
+  if (!t) return fail(res, 404, '任务不存在');
+  if (req.body?.isDone === true && hasUnfinishedPrerequisite(t, p.tasks)) {
+    return fail(res, 400, '存在未完成的前置任务，不能标记为已完成');
+  }
+  const wasDone = t.isDone;
   if (typeof req.body?.isDone === 'boolean') t.isDone = req.body.isDone;
   if (req.body?.title) t.title = String(req.body.title);
   if (req.body?.assigneeLabel) t.assigneeLabel = String(req.body.assigneeLabel);
+  if (wasDone && req.body?.isDone === false) {
+    const revertIds = collectDownstreamAutoTaskIds(t.id, p.tasks);
+    const revertSet = new Set(revertIds);
+    for (const task of p.tasks) {
+      if (revertSet.has(task.id) && task.assigneeType === AssigneeType.AGENT) {
+        task.isDone = false;
+      }
+    }
+  }
   return ok(res, serializeProject(p));
 });
 

@@ -11,6 +11,7 @@ enum Platform {
   WEB
   ANDROID
   JAVA
+  DESKTOP
 }
 
 enum UiCategory {
@@ -55,6 +56,7 @@ enum AssigneeType {
 enum PaletteSource {
   HOK_POSTER
   MASTER_PAINTING
+  UI_TREND
   USER_UPLOAD
 }
 
