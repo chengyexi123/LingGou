@@ -17,7 +17,7 @@ private val ALWAYS_VAGUE_RE = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val CONCRETE_ACTION_RE = Regex(
-    """点击|点按|按下|长按|滑动|输入|填写|选择|切换|显示|展示|保存|提交|创建|新建|添加|新增|编辑|修改|删除|移除|搜索|筛选|过滤|排序|导出|导入|上传|下载|同步|分享|发送|支付|下单|退款|登录|注册|审核|审批|点赞|收藏|评论|打卡|提醒|计算|生成|扫描|扫码|播放|暂停|复制|拖拽|跳转|打开|关闭|记录|查看|浏览|回顾|统计|汇总|分析|查询|预览|计时|\b(tap|click|press|swipe|input|enter|type|select|toggle|switch|show|display|save|store|submit|create|add|edit|update|delete|remove|search|filter|sort|export|import|upload|download|sync|share|send|pay|checkout|refund|login|sign\s?in|sign\s?up|register|approve|reject|like|comment|scan|play|pause|copy|drag|open|close|notify|calculate|generate|record|track|view|list|browse|review|summary|summarize|stats|statistics|analyze|query|preview)\b""",
+    """点击|点按|按下|长按|滑动|输入|填写|发布|录入|登记|借阅|选择|切换|显示|展示|保存|提交|创建|新建|添加|新增|编辑|修改|删除|移除|搜索|筛选|过滤|排序|导出|导入|上传|下载|同步|分享|发送|支付|下单|退款|登录|注册|审核|审批|点赞|收藏|评论|打卡|提醒|计算|生成|扫描|扫码|播放|暂停|复制|拖拽|跳转|打开|关闭|记录|查看|浏览|回顾|统计|汇总|分析|查询|预览|计时|\b(tap|click|press|swipe|input|enter|type|select|toggle|switch|show|display|save|store|submit|create|add|edit|update|delete|remove|search|filter|sort|export|import|upload|download|sync|share|send|pay|checkout|refund|login|sign\s?in|sign\s?up|register|approve|reject|like|comment|scan|play|pause|copy|drag|open|close|notify|calculate|generate|record|track|view|list|browse|review|summary|summarize|stats|statistics|analyze|query|preview)\b""",
     RegexOption.IGNORE_CASE,
 )
 private val TRIGGER_ACTION_RE = Regex(

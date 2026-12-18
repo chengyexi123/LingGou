@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +92,7 @@ import com.linggou.app.core.network.LingGouRepository
 import com.linggou.app.core.network.ProjectThemeDto
 import com.linggou.app.feature.project.IdeaDraft
 import com.linggou.app.feature.project.IdeaDraftStore
+import com.linggou.app.feature.project.ImportedRequirementSummary
 import com.linggou.app.feature.project.IdeaValidationResult
 import com.linggou.app.feature.project.MAX_IDEA_INPUT_CHARS
 import com.linggou.app.feature.project.MAX_PLAN_NOTE_CHARS
@@ -99,11 +101,13 @@ import com.linggou.app.feature.project.MAX_PROJECT_NAME_CHARS
 import com.linggou.app.feature.project.PlanNotes
 import com.linggou.app.feature.project.PlanOrigin
 import com.linggou.app.feature.project.PlanStore
+import com.linggou.app.feature.project.RequirementImportAction
 import com.linggou.app.feature.project.clipUtf16Safe
 import com.linggou.app.feature.project.draftScopeKey
 import com.linggou.app.feature.project.extractInitialFeatures
 import com.linggou.app.feature.project.extractSafeProjectName
-import com.linggou.app.feature.project.parseIdeaInput
+import com.linggou.app.feature.project.hasImportedText
+import com.linggou.app.feature.project.parseCreationDraft
 import com.linggou.app.feature.project.resolveDirectIdeaCreationOutcome
 import com.linggou.app.feature.project.serializeFeatures
 import com.linggou.app.feature.project.validateIdeaInput
@@ -462,6 +466,9 @@ fun ThemesScreen(
     var creatingDirectIdea by remember { mutableStateOf(false) }
     var directIdeaError by remember { mutableStateOf<String?>(null) }
     var pendingNotesSave by remember(draftSessionKey) { mutableStateOf<PendingCreatedProjectNotes?>(null) }
+    var importedNotes by remember { mutableStateOf(PlanNotes()) }
+    var importReading by remember { mutableStateOf(false) }
+    val supportedPlatforms = PlatformOptions.map { it.first }
 
     // Inspiration collision state (basket itself always lives in session.inspirations)
     var panelExpanded by rememberSaveable { mutableStateOf(false) }
@@ -486,12 +493,19 @@ fun ThemesScreen(
 
     val latestSession by rememberUpdatedState(session)
     val latestLoadedDraftKey by rememberUpdatedState(loadedDraftKey)
+    val latestDraftSessionKey by rememberUpdatedState(draftSessionKey)
     val latestDraftSnapshot by rememberUpdatedState(
-        IdeaDraft(idea = ideaText, customName = customName, platform = ideaPlatform),
+        IdeaDraft(
+            idea = ideaText,
+            customName = customName,
+            platform = ideaPlatform,
+            imported = importedNotes,
+        ),
     )
 
     LaunchedEffect(draftSessionKey) {
         loadedDraftKey = null
+        importReading = false
         val loaded = withContext(Dispatchers.IO) {
             IdeaDraftStore.load(context, session)
         }
@@ -499,12 +513,13 @@ fun ThemesScreen(
         ideaText = loaded.idea
         customName = loaded.customName
         ideaPlatform = loaded.platform.takeIf { it in validPlatforms } ?: "ANDROID"
+        importedNotes = loaded.imported
         directIdeaError = null
         pendingNotesSave = null
         loadedDraftKey = draftSessionKey
     }
 
-    LaunchedEffect(loadedDraftKey, ideaText, customName, ideaPlatform) {
+    LaunchedEffect(loadedDraftKey, ideaText, customName, ideaPlatform, importedNotes) {
         if (loadedDraftKey != draftSessionKey) return@LaunchedEffect
         delay(120L)
         withContext(Dispatchers.IO) {
@@ -515,6 +530,7 @@ fun ThemesScreen(
                     idea = ideaText,
                     customName = customName,
                     platform = ideaPlatform,
+                    imported = importedNotes,
                 ),
             )
         }
@@ -531,7 +547,12 @@ fun ThemesScreen(
     fun openGalleryWithDraftSaved() {
         focus.clearFocus()
         if (loadedDraftKey == draftSessionKey) {
-            val snapshot = IdeaDraft(idea = ideaText, customName = customName, platform = ideaPlatform)
+            val snapshot = IdeaDraft(
+                idea = ideaText,
+                customName = customName,
+                platform = ideaPlatform,
+                imported = importedNotes,
+            )
             scope.launch {
                 withContext(Dispatchers.IO) {
                     IdeaDraftStore.save(context, session, snapshot)
@@ -573,6 +594,7 @@ fun ThemesScreen(
                         }
                         ideaText = ""
                         customName = ""
+                        importedNotes = PlanNotes()
                         directIdeaError = null
                         pendingNotesSave = null
                         onShowMessage("已补写「${pending.projectName}」规划草稿")
@@ -604,9 +626,13 @@ fun ThemesScreen(
         focus.clearFocus()
         directIdeaError = null
         creatingDirectIdea = true
-        val trimmedIdea = ideaText.trim()
-        val parsed = parseIdeaInput(trimmedIdea, customName)
-        val draftSnapshot = IdeaDraft(idea = ideaText, customName = customName, platform = ideaPlatform)
+        val draftSnapshot = IdeaDraft(
+            idea = ideaText,
+            customName = customName,
+            platform = ideaPlatform,
+            imported = importedNotes,
+        )
+        val parsed = parseCreationDraft(draftSnapshot)
         scope.launch {
             try {
                 repo.createProject(
@@ -639,6 +665,7 @@ fun ThemesScreen(
                         }
                         ideaText = ""
                         customName = ""
+                        importedNotes = PlanNotes()
                         directIdeaError = null
                         pendingNotesSave = null
                         onShowMessage(outcome.message)
@@ -1027,44 +1054,97 @@ fun ThemesScreen(
         }
 
         item(key = "direct_idea_card") {
-            val pending = pendingNotesSave
-            DirectIdeaEntryCard(
-                ideaText = ideaText,
-                customName = customName,
-                selectedPlatform = ideaPlatform,
-                creating = creatingDirectIdea,
-                busyElsewhere = creatingProposalKey != null,
-                errorMessage = directIdeaError,
-                pendingProjectName = pending?.projectName,
-                onIdeaChange = {
-                    ideaText = it
-                    directIdeaError = null
-                    pendingNotesSave = null
-                },
-                onCustomNameChange = {
-                    customName = clipUtf16Safe(it, MAX_PROJECT_NAME_CHARS)
-                    directIdeaError = null
-                    pendingNotesSave = null
-                },
-                onSelectPlatform = { ideaPlatform = it },
-                onClearDraft = {
-                    ideaText = ""
-                    customName = ""
-                    directIdeaError = null
-                    pendingNotesSave = null
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            IdeaDraftStore.clear(context, session)
+            key(draftSessionKey) {
+                val pending = pendingNotesSave
+                val draftReady = loadedDraftKey == draftSessionKey
+                val importEnabled = draftReady && !creatingDirectIdea && creatingProposalKey == null && pending == null
+                val summaryEnabled = draftReady && !creatingDirectIdea && !importReading && pending == null
+                val isCurrentDraft = {
+                    draftSessionKey == latestDraftSessionKey &&
+                        loadedDraftKey == latestDraftSessionKey
+                }
+                DirectIdeaEntryCard(
+                    ideaText = ideaText,
+                    customName = customName,
+                    selectedPlatform = ideaPlatform,
+                    importedNotes = importedNotes,
+                    creating = creatingDirectIdea,
+                    busyElsewhere = creatingProposalKey != null,
+                    importReading = importReading,
+                    importEnabled = importEnabled,
+                    importSummaryEnabled = summaryEnabled,
+                    errorMessage = directIdeaError,
+                    pendingProjectName = pending?.projectName,
+                    onIdeaChange = {
+                        if (isCurrentDraft()) {
+                            ideaText = it
+                            directIdeaError = null
+                            pendingNotesSave = null
                         }
-                    }
-                },
-                onOpenPendingProject = pending?.let { target ->
-                    {
-                        onProjectCreated(target.projectId)
-                    }
-                },
-                onSubmit = ::submitDirectIdea,
-            )
+                    },
+                    onCustomNameChange = {
+                        if (isCurrentDraft()) {
+                            customName = clipUtf16Safe(it, MAX_PROJECT_NAME_CHARS)
+                            directIdeaError = null
+                            pendingNotesSave = null
+                        }
+                    },
+                    onSelectPlatform = {
+                        if (isCurrentDraft()) ideaPlatform = it
+                    },
+                    onApplyImport = { merged ->
+                        if (isCurrentDraft() &&
+                            !creatingDirectIdea &&
+                            creatingProposalKey == null &&
+                            pendingNotesSave == null
+                        ) {
+                            ideaText = merged.idea
+                            customName = merged.customName
+                            ideaPlatform = merged.platform.takeIf { it in supportedPlatforms } ?: ideaPlatform
+                            importedNotes = merged.imported
+                            directIdeaError = null
+                            pendingNotesSave = null
+                        }
+                    },
+                    onImportMessage = { message ->
+                        if (isCurrentDraft()) onShowMessage(message)
+                    },
+                    onImportBusyChange = { busy ->
+                        if (isCurrentDraft()) {
+                            importReading = busy
+                        }
+                    },
+                    onUpdateImported = { notes ->
+                        if (isCurrentDraft()) {
+                            importedNotes = notes
+                            directIdeaError = null
+                            pendingNotesSave = null
+                        }
+                    },
+                    onClearDraft = {
+                        if (isCurrentDraft()) {
+                            ideaText = ""
+                            customName = ""
+                            importedNotes = PlanNotes()
+                            directIdeaError = null
+                            pendingNotesSave = null
+                            scope.launch {
+                                if (draftSessionKey == latestDraftSessionKey) {
+                                    withContext(Dispatchers.IO) {
+                                        IdeaDraftStore.clear(context, session)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onOpenPendingProject = pending?.let { target ->
+                        {
+                            onProjectCreated(target.projectId)
+                        }
+                    },
+                    onSubmit = ::submitDirectIdea,
+                )
+            }
         }
 
         item(key = "inspiration_section_header") {
@@ -1314,13 +1394,21 @@ private fun DirectIdeaEntryCard(
     ideaText: String,
     customName: String,
     selectedPlatform: String,
+    importedNotes: PlanNotes,
     creating: Boolean,
     busyElsewhere: Boolean,
+    importReading: Boolean,
+    importEnabled: Boolean,
+    importSummaryEnabled: Boolean,
     errorMessage: String?,
     pendingProjectName: String?,
     onIdeaChange: (String) -> Unit,
     onCustomNameChange: (String) -> Unit,
     onSelectPlatform: (String) -> Unit,
+    onApplyImport: (IdeaDraft) -> Unit,
+    onImportMessage: (String) -> Unit,
+    onImportBusyChange: (Boolean) -> Unit,
+    onUpdateImported: (PlanNotes) -> Unit,
     onClearDraft: () -> Unit,
     onOpenPendingProject: (() -> Unit)?,
     onSubmit: () -> Unit,
@@ -1330,7 +1418,14 @@ private fun DirectIdeaEntryCard(
     val previewName = remember(ideaText) {
         if (ideaText.isBlank()) "" else extractSafeProjectName(ideaText)
     }
-    val hasDraft = ideaText.isNotBlank() || customName.isNotBlank()
+    val currentDraft = IdeaDraft(
+        idea = ideaText,
+        customName = customName,
+        platform = selectedPlatform,
+        imported = importedNotes,
+    )
+    val hasDraft = currentDraft.hasContent || importedNotes.hasImportedText()
+    val editingEnabled = !creating && !importReading
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = LingGouColors.EspressoInk,
         unfocusedTextColor = LingGouColors.EspressoInk,
@@ -1350,7 +1445,7 @@ private fun DirectIdeaEntryCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1358,14 +1453,30 @@ private fun DirectIdeaEntryCard(
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = LingGouColors.EspressoInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                RequirementImportAction(
+                    draft = currentDraft,
+                    enabled = importEnabled,
+                    onApply = onApplyImport,
+                    onMessage = onImportMessage,
+                    onBusyChange = onImportBusyChange,
                 )
                 if (hasDraft) {
                     TextButton(
                         onClick = onClearDraft,
-                        enabled = !creating,
+                        enabled = editingEnabled,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("清空", fontSize = 12.sp, color = LingGouColors.WarmTaupe)
+                        Text(
+                            text = "清空",
+                            fontSize = 12.sp,
+                            color = LingGouColors.WarmTaupe,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -1373,7 +1484,7 @@ private fun DirectIdeaEntryCard(
             OutlinedTextField(
                 value = ideaText,
                 onValueChange = onIdeaChange,
-                enabled = !creating,
+                enabled = editingEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 104.dp),
@@ -1402,10 +1513,16 @@ private fun DirectIdeaEntryCard(
                 colors = fieldColors,
             )
 
+            ImportedRequirementSummary(
+                notes = importedNotes,
+                enabled = importSummaryEnabled,
+                onUpdate = onUpdateImported,
+            )
+
             OutlinedTextField(
                 value = customName,
                 onValueChange = onCustomNameChange,
-                enabled = !creating,
+                enabled = editingEnabled,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 label = { Text("作品名称（选填）", fontSize = 12.sp) },
@@ -1440,7 +1557,7 @@ private fun DirectIdeaEntryCard(
                                 if (selected) Color(0x45FFFFFF) else LingGouColors.HairlineInk,
                                 CircleShape,
                             )
-                            .clickable(enabled = !creating, role = Role.RadioButton) {
+                            .clickable(enabled = editingEnabled, role = Role.RadioButton) {
                                 onSelectPlatform(code)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1472,7 +1589,7 @@ private fun DirectIdeaEntryCard(
                     pendingProjectName != null -> "重试写入草稿"
                     else -> "开始规划"
                 },
-                enabled = !creating && !busyElsewhere && (pendingProjectName != null || (ideaText.isNotBlank() && !isOverLimit)),
+                enabled = editingEnabled && !busyElsewhere && (pendingProjectName != null || (ideaText.isNotBlank() && !isOverLimit)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onSubmit,
             )
@@ -1480,7 +1597,7 @@ private fun DirectIdeaEntryCard(
             if (pendingProjectName != null && onOpenPendingProject != null) {
                 TextButton(
                     onClick = onOpenPendingProject,
-                    enabled = !creating,
+                    enabled = editingEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp),
