@@ -654,8 +654,16 @@ internal class PhoneService(
         return runCatching {
             val db = localStore.read(session.nickname)
             val seedPalettes = com.linggou.app.core.local.LocalSeedData.createInitialState(session.nickname).palettes
-            val existingNames = db.palettes.mapTo(HashSet()) { it.name }
-            val mergedPalettes = db.palettes + seedPalettes.filterNot { it.name in existingNames }
+            val seedByName = seedPalettes.associateBy { it.name }
+            val refreshedDb = db.palettes.map { existing ->
+                if (existing.sourceCategory != "USER_UPLOAD") {
+                    seedByName[existing.name]?.copy(id = existing.id) ?: existing
+                } else {
+                    existing
+                }
+            }
+            val existingNames = refreshedDb.mapTo(HashSet()) { it.name }
+            val mergedPalettes = refreshedDb + seedPalettes.filterNot { it.name in existingNames }
             val q = query?.trim()?.lowercase().orEmpty()
             mergedPalettes
                 .filter { p ->

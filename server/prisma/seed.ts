@@ -59,14 +59,14 @@ async function seedPalettesAndLayouts() {
         },
         {
           name: '大乔 · 白鹤梁神女',
-          subtitle: '水墨青瓷与石刻素白，极度克制的高级冷调',
+          subtitle: '水墨青瓷配石刻素白与江面鎏金，清雅冷暖相映',
           sourceCategory: PaletteSource.HOK_POSTER,
           artistOrHero: '王者荣耀 · 大乔',
           artworkTitle: '白鹤梁神女文化海报',
           coverImageUrl: '/uploads/palettes/hok-daqiao.jpg',
-          colorsJson: ['#2B7A78', '#F2F7F6', '#17252A', '#D4ECEA'],
-          ratiosJson: [38, 32, 18, 12],
-          moodTagsJson: ['水墨青瓷', '冷静通透', '校园/工具'],
+          colorsJson: ['#2B7A78', '#F2F7F6', '#17252A', '#D7A055'],
+          ratiosJson: [34, 28, 18, 20],
+          moodTagsJson: ['水墨青瓷', '江面鎏金', '校园/工具'],
         },
         {
           name: '李白 · 凤求凰',
