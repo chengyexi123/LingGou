@@ -608,7 +608,16 @@ private fun dynDrawSwatches(
     val totalW = (colors.size - 1) * step + dotR * 2
     val startCx = right - totalW + dotR
     colors.forEachIndexed { index, color ->
-        canvas.circle(startCx + index * step, cy, dotR, fill = color)
+        val ring = if (dynLuminance(color) > 0.55) "#000000" else "#FFFFFF"
+        canvas.circle(
+            startCx + index * step,
+            cy,
+            dotR,
+            fill = color,
+            stroke = ring,
+            strokeWidth = 0.8,
+            strokeOpacity = 0.26,
+        )
     }
     return right - totalW
 }

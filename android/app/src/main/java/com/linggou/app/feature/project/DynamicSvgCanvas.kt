@@ -104,8 +104,11 @@ internal fun buildDynTheme(
     val inkSoft = dynMixHex(ink, background, 0.36)
     val artDeep = if (isDark) dynMixHex(background, "#000000", 0.36) else dynMixHex(ink, "#000000", 0.14)
     val artDeepAlt = if (isDark) dynMixHex(background, accent, 0.24) else dynMixHex(ink, accent, 0.28)
-    val artSun = extras.firstOrNull { dynLuminance(it) > 0.55 && dynContrastRatio(it, accent) > 1.0 && it != onAccent }
-        ?: dynMixHex(accent, "#F6D38A", 0.42)
+    val artSun = extras.firstOrNull {
+        it != background && it != surface && it != ink && it != accent && it != onAccent && dynLuminance(it) > 0.25
+    } ?: extras.firstOrNull {
+        dynLuminance(it) > 0.55 && dynContrastRatio(it, accent) > 1.0 && it != onAccent
+    } ?: dynMixHex(accent, "#F6D38A", 0.42)
     val artSkyTop = dynMixHex(background, surface, 0.34)
     val artSkyMid = if (isDark) dynMixHex(background, accent, 0.24) else dynMixHex(surface, accent, 0.14)
     val artSkyBottom = dynMixHex(surface, accent, if (isDark) 0.32 else 0.30)
