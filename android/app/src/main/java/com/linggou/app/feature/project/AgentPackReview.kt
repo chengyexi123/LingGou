@@ -45,6 +45,23 @@ private val TRACEABLE_PACK_FILES = listOf(
     "ACCEPTANCE.md",
 )
 
+private val FEATURE_TABLE_PACK_FILES = listOf(
+    "PRD.md",
+    "API.md",
+    "DATABASE.md",
+    "ACCEPTANCE.md",
+)
+
+private val FEATURE_TABLE_ID_RE = Regex("""^[Ff](\d{1,3})$""")
+private val FEATURE_TABLE_MARKER_RE = Regex("""[*`~]+|__""")
+private val FEATURE_TABLE_BACKSLASH_ESCAPE_RE = Regex("""\\([\\`*_{}\[\]()#+\-.!|~>])""")
+private val FEATURE_TABLE_WS_RE = Regex("""[\s\u00A0\u3000]+""")
+
+private data class PackMarkdownTable(
+    val header: List<String>,
+    val rows: List<List<String>>,
+)
+
 private val VISUAL_DESIGN_PACK_FILES = listOf(
     PATH_DESIGN_TOKENS,
     PATH_DESIGN_PAGES,
@@ -108,7 +125,7 @@ internal fun reviewAgentPack(
     val findings = mutableListOf<PackReviewFinding>()
 
     checkCoreFiles(files)?.let { findings += it }
-    checkFeatureTraceability(expectedFeatureIds, files)?.let { findings += it }
+    checkFeatureTraceability(expectedFeatureIds, featureTitles, files)?.let { findings += it }
     if (visualStyle != null) {
         findings += checkVisualDesignFiles(visualStyle, expectedFeatureIds, files, dynamicDesign)
     }
@@ -197,6 +214,7 @@ private fun checkCoreFiles(files: Map<String, String>): PackReviewFinding? {
 
 private fun checkFeatureTraceability(
     expectedIds: List<String>,
+    featureTitles: List<String>,
     files: Map<String, String>,
 ): PackReviewFinding? {
     if (expectedIds.isEmpty()) {
@@ -213,14 +231,207 @@ private fun checkFeatureTraceability(
         val missingIds = expectedIds.filterNot { id -> containsFeatureId(content, id) }
         if (missingIds.isEmpty()) null else "$docPath 缺少 ${missingIds.joinToString("、")}"
     }
-    if (missingByDoc.isEmpty()) return null
+    val tableIssues = collectFeatureTableIssues(expectedIds, featureTitles, files)
+    if (missingByDoc.isEmpty() && tableIssues.isEmpty()) return null
 
     return PackReviewFinding(
         code = "MISSING_FEATURE_IDS",
         category = PackReviewCategory.PACK_INTEGRITY,
         title = "功能编号未完全对齐",
-        detail = "${missingByDoc.joinToString("；")}。",
+        detail = "${(missingByDoc + tableIssues).joinToString("；")}。",
     )
+}
+
+private fun collectFeatureTableIssues(
+    expectedIds: List<String>,
+    expectedTitles: List<String>,
+    files: Map<String, String>,
+): List<String> {
+    val docs = FEATURE_TABLE_PACK_FILES.mapNotNull { path ->
+        val content = files[path]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val table = parsePackMarkdownTables(content)
+            .filter(::isFeatureTableHeader)
+            .maxByOrNull(::featureTableScore)
+        path to table
+    }
+    if (docs.none { it.second != null }) return emptyList()
+
+    val issues = mutableListOf<String>()
+    docs.forEach { (docPath, table) ->
+        if (table == null) {
+            issues += "$docPath 缺少功能清单表格行（${expectedIds.joinToString("、")}）"
+            return@forEach
+        }
+        val rowsById = LinkedHashMap<String, MutableList<String>>()
+        table.rows.forEach { cells ->
+            val id = normalizeFeatureTableId(cells.firstOrNull().orEmpty()) ?: return@forEach
+            rowsById.getOrPut(id) { mutableListOf() }.add(cells.getOrNull(1).orEmpty())
+        }
+        val expectedIdSet = expectedIds.toSet()
+        expectedIds.forEachIndexed { index, id ->
+            val rows = rowsById[id].orEmpty()
+            if (rows.isEmpty()) {
+                issues += "$docPath 缺少功能表格行 $id"
+                return@forEachIndexed
+            }
+            if (rows.size > 1) {
+                issues += "$docPath 的 $id 存在重复功能表格行"
+            }
+            val expectedTitle = canonicalFeatureTitle(expectedTitles.getOrElse(index) { "" })
+            if (rows.any { rowTitle -> canonicalFeatureTitle(rowTitle) != expectedTitle }) {
+                issues += "$docPath 的 $id 功能名称与首版清单不一致"
+            }
+        }
+        rowsById.keys.filterNot { it in expectedIdSet }.forEach { extraId ->
+            issues += "$docPath 多出首版清单外的功能表格行 $extraId"
+        }
+    }
+    return issues
+}
+
+private fun parsePackMarkdownTables(content: String): List<PackMarkdownTable> {
+    val lines = content.lines()
+    val tables = mutableListOf<PackMarkdownTable>()
+    var inFence = false
+    var lineIndex = 0
+    while (lineIndex < lines.size) {
+        val trimmed = lines[lineIndex].trimStart()
+        if (trimmed.startsWith(">")) {
+            lineIndex++
+            continue
+        }
+        if (isPackFenceLine(trimmed)) {
+            inFence = !inFence
+            lineIndex++
+            continue
+        }
+        if (inFence || !trimmed.startsWith("|")) {
+            lineIndex++
+            continue
+        }
+        val separatorIndex = lineIndex + 1
+        if (separatorIndex >= lines.size) break
+        val separatorTrimmed = lines[separatorIndex].trimStart()
+        if (separatorTrimmed.startsWith(">") || isPackFenceLine(separatorTrimmed) || !separatorTrimmed.startsWith("|")) {
+            lineIndex++
+            continue
+        }
+        val headerCells = splitPackTableRow(trimmed)
+        val separatorCells = splitPackTableRow(separatorTrimmed)
+        if (headerCells == null || separatorCells == null || !isPackTableSeparator(separatorCells)) {
+            lineIndex++
+            continue
+        }
+        val rows = mutableListOf<List<String>>()
+        var rowIndex = separatorIndex + 1
+        while (rowIndex < lines.size) {
+            val rowTrimmed = lines[rowIndex].trimStart()
+            if (rowTrimmed.startsWith(">") || isPackFenceLine(rowTrimmed) || !rowTrimmed.startsWith("|")) break
+            val cells = splitPackTableRow(rowTrimmed) ?: break
+            if (!isPackTableSeparator(cells)) rows += cells
+            rowIndex++
+        }
+        tables += PackMarkdownTable(headerCells, rows)
+        lineIndex = rowIndex
+    }
+    return tables
+}
+
+private fun isPackFenceLine(trimmed: String): Boolean =
+    trimmed.startsWith("```") || trimmed.startsWith("~~~")
+
+private fun splitPackTableRow(line: String): List<String>? {
+    val trimmed = line.trim()
+    if (!trimmed.startsWith("|")) return null
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var backslashRun = 0
+    var index = 1
+    while (index < trimmed.length) {
+        val ch = trimmed[index]
+        if (ch == '\\') {
+            current.append(ch)
+            backslashRun++
+        } else if (ch == '|') {
+            if (backslashRun == 0) {
+                cells += current.toString()
+                current.setLength(0)
+            } else {
+                current.append(ch)
+            }
+            backslashRun = 0
+        } else {
+            current.append(ch)
+            backslashRun = 0
+        }
+        index++
+    }
+    val tail = current.toString()
+    if (tail.isNotBlank() || cells.isEmpty()) cells += tail
+    return cells
+}
+
+private fun isPackTableSeparator(cells: List<String>): Boolean =
+    cells.isNotEmpty() && cells.all { cell ->
+        val trimmed = cell.trim()
+        trimmed.isNotEmpty() && trimmed.any { it == '-' } && trimmed.all { it == '-' || it == ':' }
+    }
+
+private fun isFeatureTableHeader(table: PackMarkdownTable): Boolean {
+    if (table.header.size < 2) return false
+    val idHeader = normalizeHeaderCell(table.header[0])
+    val titleHeader = normalizeHeaderCell(table.header[1])
+    val idMatches = idHeader.contains("编号") || idHeader.contains("id")
+    val titleMatches = titleHeader.contains("功能名称") ||
+        titleHeader.contains("功能名") ||
+        titleHeader.contains("功能标题") ||
+        titleHeader == "名称" ||
+        titleHeader == "标题" ||
+        titleHeader == "功能" ||
+        titleHeader == "name" ||
+        titleHeader == "title" ||
+        titleHeader.contains("feature")
+    return idMatches && titleMatches
+}
+
+private fun featureTableScore(table: PackMarkdownTable): Int {
+    val idHeader = normalizeHeaderCell(table.header[0])
+    val titleHeader = normalizeHeaderCell(table.header[1])
+    val featureRows = table.rows.count { cells ->
+        normalizeFeatureTableId(cells.firstOrNull().orEmpty()) != null
+    }
+    var score = featureRows * 10
+    if (idHeader.contains("功能编号")) score += 100
+    if (titleHeader.contains("功能名称")) score += 100
+    return score
+}
+
+private fun normalizeHeaderCell(raw: String): String =
+    decodePackTableCell(raw)
+        .replace(FEATURE_TABLE_MARKER_RE, "")
+        .replace(FEATURE_TABLE_WS_RE, "")
+        .lowercase()
+
+private fun normalizeFeatureTableId(raw: String): String? {
+    val cleaned = decodePackTableCell(raw)
+        .replace(FEATURE_TABLE_MARKER_RE, "")
+        .replace(FEATURE_TABLE_WS_RE, "")
+    val match = FEATURE_TABLE_ID_RE.matchEntire(cleaned) ?: return null
+    val number = match.groupValues[1].toIntOrNull() ?: return null
+    return "F" + number.toString().padStart(2, '0')
+}
+
+private fun decodePackTableCell(raw: String): String =
+    raw.replace("\\|", "|").trim()
+
+private fun canonicalFeatureTitle(raw: String): String {
+    var text = raw.replace("\r\n", "\n").replace('\r', '\n')
+    text = REVIEW_MD_LINK_RE.replace(text) { match -> match.groupValues[1] }
+    text = REVIEW_URL_RE.replace(text, "[链接已省略]")
+    text = text.replace("\\|", "|")
+    text = FEATURE_TABLE_BACKSLASH_ESCAPE_RE.replace(text) { match -> match.groupValues[1] }
+    text = FEATURE_TABLE_MARKER_RE.replace(text, "")
+    return FEATURE_TABLE_WS_RE.replace(text, " ").trim()
 }
 
 private fun checkVisualDesignFiles(
