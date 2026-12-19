@@ -1,6 +1,7 @@
 package com.linggou.app.feature.project
 
 import com.linggou.app.core.network.DynamicPage
+import com.linggou.app.core.network.dynamicTemplateLayout
 import com.linggou.app.core.network.ProjectDetailDto
 import kotlin.math.abs
 import kotlin.math.max
@@ -44,26 +45,9 @@ private val DYN_SVG_LAYOUTS = setOf(
     DYN_SVG_LAYOUT_CENTER,
 )
 
-private val DYN_SVG_TEMPLATE_LAYOUTS = mapOf(
-    "BENTO_GRID" to DYN_SVG_LAYOUT_GRID,
-    "MASONRY_2COL" to DYN_SVG_LAYOUT_FEED,
-    "LIQUID_4TAB" to DYN_SVG_LAYOUT_FEED,
-    "DETAIL_PAGER_CTA" to DYN_SVG_LAYOUT_DETAIL,
-    "SIDEBAR_DASHBOARD" to DYN_SVG_LAYOUT_SIDEBAR,
-    "CENTER_FLASHCARD" to DYN_SVG_LAYOUT_CENTER,
-    "DESKTOP_3PANE" to DYN_SVG_LAYOUT_SPLIT,
-    "SPLIT_API_STUDIO" to DYN_SVG_LAYOUT_SPLIT,
-    "TIMELINE_STACK" to DYN_SVG_LAYOUT_FEED,
-    "GLASS_HERO_HUB" to DYN_SVG_LAYOUT_GRID,
-    "COMPARE_MATRIX" to DYN_SVG_LAYOUT_SPLIT,
-    "AI_COPILOT_WORKSPACE" to DYN_SVG_LAYOUT_SIDEBAR,
-    "EDITORIAL_MAGAZINE" to DYN_SVG_LAYOUT_GRID,
-    "COMMAND_DOCK_STUDIO" to DYN_SVG_LAYOUT_SPLIT,
-)
-
 internal fun dynamicDraftLayout(project: ProjectDetailDto, page: DynamicPage): String {
-    val templateCode = project.layoutTemplate?.structureCode?.trim()?.uppercase().orEmpty()
-    DYN_SVG_TEMPLATE_LAYOUTS[templateCode]?.let { return it }
+    val templateCode = project.layoutTemplate?.structureCode.orEmpty()
+    dynamicTemplateLayout(templateCode)?.let { return it }
     val requested = page.layout.trim().lowercase()
     return if (requested in DYN_SVG_LAYOUTS) requested else DYN_SVG_LAYOUT_FEED
 }

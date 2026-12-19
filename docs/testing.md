@@ -1,6 +1,16 @@
 # 测试说明
 
-## 开发包导出升级的检查
+## 静态设计稿的验证范围
+
+在 Windows、JDK 21 和 Android SDK 36 的环境下，公开版调试 APK 和设备测试 APK 均编译成功。Android JVM 单测 307 项通过，无失败或跳过。新增 20 项涉及提示词、布局与配色、作品墙、详情和示例复现。本次没有重新运行真机、模拟器或可选 Node 服务的测试。
+
+新提示词按首版功能选择主区块，让题名、署名和属性在列表与详情之间保持一致。提示词示例和 SVG 渲染器共用布局映射。配色先取项目实际色号，缺色时才使用视觉预设。项目资料单独编码，模型回答须通过格式和功能覆盖检查。
+
+在隔离目录用应用的提示词生成器构造了「候鸟行记」的虚构需求，通过 Claude Code 和 WorkBuddy 调用 DeepSeek。第一次返回两页，包含五幅作品、主题筛选和第一幅作品的资料。保留这次回答，用 JVM 执行应用的解析和绘图代码。网页插图由本地矢量绘制规则生成，题材有局限。这里没有测试手机直连模型或其他行业的端到端效果。
+
+用同一份页面数据检查了升级前后的输出。「晚风电台」两页手机 SVG 逐字节相同，README 的手机 PNG 也保持原样。宽屏侧栏的作品墙和作品详情改用同一套绘图规则。首图尺寸、署名位置和留白参考了 [Magnum Photos](https://www.magnumphotos.com/) 的作品编排以及 [Linear 的界面设计复盘](https://linear.app/now/how-we-redesigned-the-linear-ui)，未引入外站图像。
+
+## 此前开发包导出升级的检查
 
 在 Windows 上使用 JDK 21、Android SDK 36 和已缓存的 Gradle 依赖构建公开版。将仓库中的 `server/` 复制到独立目录后，按锁文件离线安装依赖并测试。
 
@@ -14,6 +24,20 @@
 本次没有连接真实 MySQL 或应用内 AI 服务，没有重跑 Android 真机或模拟器测试。设备测试 APK 仅完成编译。尚未验证其他系统上的全新依赖下载。
 
 新增 26 项 Android 单测，覆盖开工指令、按平台生成的开工卡、导入导出与检索约定，以及四张功能表的编号和标题一致性。例如，需求正文提到 F03，但验收表漏掉这一行时，本地检查应提示具体文件和编号。
+
+## 复现作品墙设计稿
+
+「纸上漫游」沿用已导出的 [页面结构](../android/app/src/test/resources/gallery-example/draft.json) 和 [设计参数](../android/app/src/test/resources/gallery-example/tokens.json)。两份输入来自同一个开发包。示例测试还原项目的平台、设计规范、布局、色板和页面导航，调用与 App 预览、开发包导出共用的 [SVG 渲染器](../android/app/src/main/java/com/linggou/app/feature/project/DynamicSvgRenderer.kt)。复现不调用模型，不需要密钥。
+
+在 `android/` 目录运行下面的命令。Windows 使用 `gradlew.bat`，macOS 和 Linux 使用 `./gradlew`。
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest --tests "*WebGalleryExampleTest*" --rerun-tasks
+```
+
+浏览器打开 `app/build/reports/gallery-example/preview.svg` 即可查看作品墙，`page-02.svg` 是详情页。README 左图是前者在浏览器中的两倍分辨率截图。可与[入库的 SVG](../docs/demo/design-web-wide.svg)核对。不同设备的中文字体可能略有差异。
+
+宽屏左侧导航布局中，当页面仅包含作品网格和筛选两个区块，且有 3 至 6 个作品、1 至 6 个筛选项时，渲染器采用这套排版。插图由本地规则结合标题关键词和用户配色绘制。其他页面沿用通用排版。示例测试还会核对作品标题、作者、筛选词、导航和配色，检查是否包含外链图片或脚本。
 
 ## 桌面项目试交付
 

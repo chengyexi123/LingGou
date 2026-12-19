@@ -83,15 +83,15 @@
   </tr>
 </table>
 
-### 2. AI 动态设计稿（DeepSeek 实测：宽屏 Web & 竖屏手机）
+### 2. 从 AI 页面结构到静态设计稿
 
-按项目目标平台自动确定画布比例，绑定所选设计规范（Material 3 / Stringers iOS）与配色，确认授权后再联网生成多页矢量参考图：
+授权后，DeepSeek 根据项目需求生成页面、区块和示例内容。灵构按所选平台、设计规范、配色和布局，在本地将它们绘成静态 SVG。图中的控件仅展示排版。
 
 <table>
   <tr>
     <td align="center" width="66%">
-      <img src="docs/demo/design-web-wide.png" alt="纸上漫游 Web 宽屏设计稿" width="100%" /><br />
-      <sub><b>「纸上漫游」Web 宽屏稿</b> · Material 3 + 大乔·白鹤梁神女（青瓷/素白/深墨/江面鎏金）</sub>
+      <a href="docs/demo/design-web-wide.svg"><img src="docs/demo/design-web-wide.png" alt="纸上漫游的风景作品墙，深墨侧栏与六幅本地绘制的矢量插图" width="100%" /></a><br />
+      <sub><b>「纸上漫游」Web 宽屏稿</b> · Material 3 + 大乔·白鹤梁神女</sub>
     </td>
     <td align="center" width="34%">
       <img src="docs/demo/design-mobile-ios.png" alt="晚风电台竖屏设计稿" width="94%" /><br />
@@ -99,6 +99,10 @@
     </td>
   </tr>
 </table>
+
+左图用此前保存的 DeepSeek 页面数据重新渲染。六幅风景是灵构根据作品标题和色板绘制的示意插图，作品名与署名均为示例。右图保留原版。
+
+[查看原始页面结构](android/app/src/test/resources/gallery-example/draft.json) · [查看配色与布局](android/app/src/test/resources/gallery-example/tokens.json) · [打开 SVG 原稿](docs/demo/design-web-wide.svg) · [在本地复现](docs/testing.md#复现作品墙设计稿)
 
 ### 3. 逐章规划书、多 Agent 分工与 AI 开发包
 

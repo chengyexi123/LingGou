@@ -33,49 +33,63 @@ internal fun renderDynamicSvg(
     val canvas = DynSvgCanvas(theme)
 
     canvas.rect(0, 0, width, height, fill = theme.background)
-    val content = dynDrawChrome(
-        canvas = canvas,
-        project = project,
-        blueprint = blueprint,
-        page = page,
-        theme = theme,
-        layout = layout,
-        templateCode = templateCode,
-        wide = wide,
-    )
-    val sourceBlocks = page.blocks.take(6)
-    val blocks = if (sourceBlocks.isEmpty()) {
-        listOf(
-            DynamicBlock(
-                type = "hero",
-                title = pageTitle.ifBlank { "静态设计稿" },
-                items = emptyList(),
-                featureIds = emptyList(),
-            ),
+
+    // 仅宽屏侧栏作品墙尝试 editorial 通用组件；不适用时由新函数返回 false 并完整回退旧路径。
+    val editorialGalleryDrawn = wide &&
+        layout == DYN_SVG_LAYOUT_SIDEBAR &&
+        dynDrawEditorialGallery(
+            canvas = canvas,
+            theme = theme,
+            project = project,
+            page = page,
+            blueprint = blueprint,
         )
-    } else {
-        sourceBlocks
-    }
-    val slots = dynComputeSlots(
-        layout = layout,
-        content = content,
-        blocks = blocks,
-        wide = wide,
-        templateCode = templateCode,
-    )
-    blocks.forEachIndexed { index, block ->
-        val slot = slots.getOrNull(index) ?: return@forEachIndexed
-        dynRenderBlock(
-            DynBlockContext(
-                canvas = canvas,
-                theme = theme,
-                rect = slot,
-                block = block,
-                blockIndex = index,
-                pageTitle = pageTitle,
-                wide = wide,
-            ),
+
+    if (!editorialGalleryDrawn) {
+        val content = dynDrawChrome(
+            canvas = canvas,
+            project = project,
+            blueprint = blueprint,
+            page = page,
+            theme = theme,
+            layout = layout,
+            templateCode = templateCode,
+            wide = wide,
         )
+        val sourceBlocks = page.blocks.take(6)
+        val blocks = if (sourceBlocks.isEmpty()) {
+            listOf(
+                DynamicBlock(
+                    type = "hero",
+                    title = pageTitle.ifBlank { "静态设计稿" },
+                    items = emptyList(),
+                    featureIds = emptyList(),
+                ),
+            )
+        } else {
+            sourceBlocks
+        }
+        val slots = dynComputeSlots(
+            layout = layout,
+            content = content,
+            blocks = blocks,
+            wide = wide,
+            templateCode = templateCode,
+        )
+        blocks.forEachIndexed { index, block ->
+            val slot = slots.getOrNull(index) ?: return@forEachIndexed
+            dynRenderBlock(
+                DynBlockContext(
+                    canvas = canvas,
+                    theme = theme,
+                    rect = slot,
+                    block = block,
+                    blockIndex = index,
+                    pageTitle = pageTitle,
+                    wide = wide,
+                ),
+            )
+        }
     }
 
     val rootAttributes = buildString {
